@@ -17,4 +17,4 @@ printf '[Unit]\nDescription=Share-L Background Daemon (Hardened)\nAfter=graphica
 
 systemctl --user daemon-reload
 systemctl --user enable --now share-l.service
-echo "✅ Share-L v1.2.0 (Motion Engine & Hardened Service) установлен!"
+echo "✅ Share-L  (Motion Engine & Hardened Service) установлен!"

@@ -1,0 +1,12 @@
+## STATE
+- Выполнено: T1, T2
+- В работе: Переход к T3 (Мониторы и HiDPI — виртуальный десктоп и отказ от IgnoreAspectRatio)
+- Тесты: `QT_QPA_PLATFORM=offscreen pytest -v` (9 passed) и `ruff check share_l tests` (All checks passed)
+- Не проверено на живой сессии:
+  - Захват видео через D-Bus `org.gnome.Shell.Screencast` на новых версиях GNOME Shell (в случае отказа срабатывает авто-фоллбэк на `wf-recorder` / `ffmpeg x11grab`).
+- Решения (DECISIONS.md):
+  - Единая версия `1.2.0` в `share_l/__init__.py`; сохранены `recorder.py` и `Pillow` по согласованию с ревью Claude.
+  - Логи пишутся в `~/.local/state/share-l/share-l.log` (1 МБ × 3), `sys.excepthook` перехватывает исключения в слотах PyQt6.
+  - Все вызовы `subprocess` защищены от `TimeoutExpired`/`FileNotFoundError`/`OSError`, дочерние процессы записи принудительно очищаются через `kill() + wait()`.
+- Риски и вопросы к человеку: Нет блокеров.
+- Следующий шаг: T3 — создание `share_l/screens.py` (расчёт виртуального прямоугольника всех экранов `QGuiApplication.screens()`, учёт `devicePixelRatio` и кроп в нативном разрешении без `IgnoreAspectRatio`).

@@ -1,15 +1,21 @@
+"""Screen recording engine (MP4 and 2-pass GIF) for Wayland and X11."""
+
+import logging
 import os
-import sys
-import time
-import signal
+import select
 import shutil
+import signal
 import subprocess
+import time
 from datetime import datetime
+from typing import List, Optional
 from PyQt6.QtWidgets import QWidget, QHBoxLayout, QPushButton, QLabel
 from PyQt6.QtCore import Qt, QTimer, QRect, QPoint, pyqtSignal
-from PyQt6.QtGui import QPainter, QColor, QPen, QFont
+from PyQt6.QtGui import QPainter, QColor, QPen
 from .config import cfg, get_secure_temp_file
 from .backends import get_wayland_env, notify, upload_file, copy_text_to_clipboard
+
+log = logging.getLogger("share_l.recorder")
 
 GNOME_DBUS_HELPER = """
 import sys, signal
@@ -39,14 +45,55 @@ signal.signal(signal.SIGINT, stop_handler)
 loop.run()
 """
 
+
+def build_ffmpeg_x11grab_cmd(
+    display: str, x: int, y: int, width: int, height: int, fps: int, out_path: str
+) -> List[str]:
+    """Construct the FFmpeg X11 region capture command."""
+    even_x = max(0, x & ~1)
+    even_y = max(0, y & ~1)
+    even_w = max(16, width & ~1)
+    even_h = max(16, height & ~1)
+    return [
+        "ffmpeg", "-y", "-f", "x11grab",
+        "-video_size", f"{even_w}x{even_h}",
+        "-framerate", str(fps),
+        "-i", f"{display}+{even_x},{even_y}",
+        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+        out_path,
+    ]
+
+
+def terminate_process_safely(
+    proc: Optional[subprocess.Popen], sig: int = signal.SIGTERM, timeout_sec: float = 5.0
+) -> None:
+    """Stop a child process gracefully, falling back to SIGKILL and reaping it to prevent zombies."""
+    if proc is None:
+        return
+    if proc.poll() is not None:
+        return
+    try:
+        proc.send_signal(sig)
+        proc.wait(timeout=timeout_sec)
+    except subprocess.TimeoutExpired:
+        log.warning("Process PID %s did not exit after signal %s; killing.", proc.pid, sig)
+        try:
+            proc.kill()
+            proc.wait(timeout=2.0)
+        except (subprocess.TimeoutExpired, OSError, subprocess.SubprocessError) as kill_err:
+            log.error("Failed to kill/reap process PID %s: %s", proc.pid, kill_err)
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.warning("Error while terminating process PID %s: %s", proc.pid, exc)
+
+
 class RecordingBorderOverlay(QWidget):
     def __init__(self, target_rect: QRect):
         super().__init__()
         self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint |
-            Qt.WindowType.WindowStaysOnTopHint |
-            Qt.WindowType.Tool |
-            Qt.WindowType.WindowTransparentForInput
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowTransparentForInput
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setGeometry(target_rect.adjusted(-3, -3, 3, 3))
@@ -66,11 +113,12 @@ class RecordControlBar(QWidget):
         self.capture_rect = rect
         self.fmt = fmt.lower()
         self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint |
-            Qt.WindowType.WindowStaysOnTopHint |
-            Qt.WindowType.Tool
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
         )
-        self.setStyleSheet('''
+        self.setStyleSheet(
+            """
             QWidget { background: #141517; border: 1px solid #ff4444; border-radius: 8px; }
             QLabel { color: #ffffff; font-family: Monospace; font-size: 13px; font-weight: bold; border: none; padding: 0 6px; }
             QPushButton {
@@ -78,7 +126,8 @@ class RecordControlBar(QWidget):
                 padding: 5px 10px; border-radius: 5px; font-weight: bold; font-size: 12px;
             }
             QPushButton:hover { background: #383a40; border-color: #00a8fc; }
-        ''')
+            """
+        )
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(10, 6, 10, 6)
@@ -108,9 +157,9 @@ class RecordControlBar(QWidget):
         self.border_win = RecordingBorderOverlay(rect)
         self.border_win.show()
 
-        self.proc = None
-        self.audio_proc = None
-        self.backend_type = None
+        self.proc: Optional[subprocess.Popen] = None
+        self.audio_proc: Optional[subprocess.Popen] = None
+        self.backend_type: Optional[str] = None
         self.raw_video_path = ""
         self.raw_audio_path = ""
         self.start_time = time.time()
@@ -136,6 +185,12 @@ class RecordControlBar(QWidget):
         self.timer_lbl.setText(f"🔴 {badge} {mins:02d}:{secs:02d}")
 
     def start_backend(self):
+        if not shutil.which("ffmpeg"):
+            log.warning("Cannot start recording: ffmpeg is not installed.")
+            notify("Share-L Запись", "Для записи видео и GIF установите пакет ffmpeg!")
+            self.cancel_recording()
+            return
+
         x = max(0, self.capture_rect.x() & ~1)
         y = max(0, self.capture_rect.y() & ~1)
         w = max(16, self.capture_rect.width() & ~1)
@@ -143,61 +198,70 @@ class RecordControlBar(QWidget):
         fps = int(cfg.get("gif_fps") or 15) if self.fmt == "gif" else int(cfg.get("video_fps") or 30)
         env = get_wayland_env()
 
-        # 1. Пробуем нативный GNOME Wayland Screencast D-Bus (без черного экрана)
         if "WAYLAND_DISPLAY" in env:
             tmp_webm = get_secure_temp_file("rec_gnome_", "webm")
+            p = None
             try:
                 p = subprocess.Popen(
                     ["python3", "-c", GNOME_DBUS_HELPER, str(x), str(y), str(w), str(h), str(fps), tmp_webm],
-                    env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
                 )
-                line = p.stdout.readline().strip()
-                if line and p.poll() is None:
-                    self.proc = p
-                    self.backend_type = "gnome_dbus"
-                    self.raw_video_path = line
-                    self.start_optional_audio(env)
-                    self.start_time = time.time()
-                    self.ui_timer.start(500)
-                    return
-            except Exception:
-                pass
+                ready, _, _ = select.select([p.stdout], [], [], 3.0)
+                if ready:
+                    line = p.stdout.readline().strip()
+                    if line and p.poll() is None:
+                        self.proc = p
+                        self.backend_type = "gnome_dbus"
+                        self.raw_video_path = line
+                        self.start_optional_audio(env)
+                        self.start_time = time.time()
+                        self.ui_timer.start(500)
+                        return
+                terminate_process_safely(p, timeout_sec=1.0)
+            except (FileNotFoundError, OSError, subprocess.SubprocessError) as exc:
+                log.warning("GNOME D-Bus Screencast backend unavailable: %s", exc)
+                terminate_process_safely(p, timeout_sec=1.0)
 
-        # 2. Пробуем wf-recorder (для Hyprland / Sway)
         if "WAYLAND_DISPLAY" in env and shutil.which("wf-recorder"):
             tmp_mp4 = get_secure_temp_file("rec_wf_", "mp4")
             cmd = ["wf-recorder", "-g", f"{x},{y} {w}x{h}", "-r", str(fps), "-f", tmp_mp4]
             if cfg.get("record_audio") and self.fmt == "mp4":
                 cmd.append("-a")
-            self.proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.backend_type = "wf"
-            self.raw_video_path = tmp_mp4
-            self.start_time = time.time()
-            self.ui_timer.start(500)
-            return
+            try:
+                self.proc = subprocess.Popen(
+                    cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                )
+                self.backend_type = "wf"
+                self.raw_video_path = tmp_mp4
+                self.start_time = time.time()
+                self.ui_timer.start(500)
+                return
+            except (FileNotFoundError, OSError, subprocess.SubprocessError) as exc:
+                log.warning("wf-recorder backend failed to start: %s", exc)
 
-        # 3. Универсальный FFmpeg x11grab (X11 / Xwayland)
-        if shutil.which("ffmpeg"):
-            tmp_mp4 = get_secure_temp_file("rec_x11_", "mp4")
-            display = env.get("DISPLAY", ":0")
-            cmd = [
-                "ffmpeg", "-y", "-f", "x11grab",
-                "-video_size", f"{w}x{h}",
-                "-framerate", str(fps),
-                "-i", f"{display}+{x},{y}",
-                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-                tmp_mp4
-            ]
-            self.proc = subprocess.Popen(cmd, env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        tmp_mp4 = get_secure_temp_file("rec_x11_", "mp4")
+        display = env.get("DISPLAY", ":0")
+        cmd = build_ffmpeg_x11grab_cmd(display, x, y, w, h, fps, tmp_mp4)
+        try:
+            self.proc = subprocess.Popen(
+                cmd,
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
             self.backend_type = "ffmpeg"
             self.raw_video_path = tmp_mp4
             self.start_optional_audio(env)
             self.start_time = time.time()
             self.ui_timer.start(500)
-            return
-
-        notify("Share-L Запись", "Не найден движок записи (установите ffmpeg)!")
-        self.cancel_recording()
+        except (FileNotFoundError, OSError, subprocess.SubprocessError) as exc:
+            log.error("Failed to start ffmpeg x11grab backend: %s", exc)
+            notify("Share-L Запись", "Не удалось запустить запись экрана.")
+            self.cancel_recording()
 
     def start_optional_audio(self, env):
         if self.fmt != "mp4" or not cfg.get("record_audio") or not shutil.which("ffmpeg"):
@@ -206,9 +270,13 @@ class RecordControlBar(QWidget):
             self.raw_audio_path = get_secure_temp_file("rec_aud_", "aac")
             self.audio_proc = subprocess.Popen(
                 ["ffmpeg", "-y", "-f", "pulse", "-i", "default", "-c:a", "aac", self.raw_audio_path],
-                env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
             )
-        except Exception:
+        except (FileNotFoundError, OSError, subprocess.SubprocessError) as exc:
+            log.warning("Failed to start audio capture: %s", exc)
             self.raw_audio_path = ""
 
     def build_final_path(self) -> str:
@@ -227,46 +295,40 @@ class RecordControlBar(QWidget):
         self.border_win.close()
         self.hide()
 
-        if self.proc and self.proc.poll() is None:
-            try:
-                self.proc.send_signal(signal.SIGTERM)
-                self.proc.wait(timeout=6)
-            except Exception:
-                self.proc.kill()
-
-        if self.audio_proc and self.audio_proc.poll() is None:
-            try:
-                self.audio_proc.send_signal(signal.SIGINT)
-                self.audio_proc.wait(timeout=4)
-            except Exception:
-                self.audio_proc.kill()
+        terminate_process_safely(self.proc, sig=signal.SIGTERM, timeout_sec=6.0)
+        terminate_process_safely(self.audio_proc, sig=signal.SIGINT, timeout_sec=4.0)
 
         time.sleep(0.3)
         final_path = self.build_final_path()
 
         if not os.path.exists(self.raw_video_path) or os.path.getsize(self.raw_video_path) < 200:
+            log.warning("Recorded video file is missing or empty: %s", self.raw_video_path)
             notify("Share-L Ошибка", "Видеофайл пуст или запись прервана.")
             self.cleanup_temp()
             self.close()
             return
 
-        if self.fmt == "gif":
-            fps = int(cfg.get("gif_fps") or 15)
-            vf = f"fps={fps},scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse"
-            subprocess.run(
-                ["ffmpeg", "-y", "-i", self.raw_video_path, "-vf", vf, "-loop", "0", final_path],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90
-            )
-        else:
-            if self.raw_audio_path and os.path.exists(self.raw_audio_path) and os.path.getsize(self.raw_audio_path) > 200:
+        try:
+            if self.fmt == "gif":
+                fps = int(cfg.get("gif_fps") or 15)
+                vf = f"fps={fps},scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse"
+                subprocess.run(
+                    ["ffmpeg", "-y", "-i", self.raw_video_path, "-vf", vf, "-loop", "0", final_path],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=90,
+                )
+            elif self.raw_audio_path and os.path.exists(self.raw_audio_path) and os.path.getsize(self.raw_audio_path) > 200:
                 subprocess.run(
                     [
                         "ffmpeg", "-y", "-i", self.raw_video_path, "-i", self.raw_audio_path,
                         "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
                         "-c:v", "libx264", "-preset", "fast", "-crf", "22", "-pix_fmt", "yuv420p",
-                        "-c:a", "aac", "-shortest", final_path
+                        "-c:a", "aac", "-shortest", final_path,
                     ],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=90,
                 )
             elif self.raw_video_path.endswith(".webm"):
                 subprocess.run(
@@ -274,12 +336,17 @@ class RecordControlBar(QWidget):
                         "ffmpeg", "-y", "-i", self.raw_video_path,
                         "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
                         "-c:v", "libx264", "-preset", "fast", "-crf", "22", "-pix_fmt", "yuv420p",
-                        final_path
+                        final_path,
                     ],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=90,
                 )
             else:
                 shutil.move(self.raw_video_path, final_path)
+        except (subprocess.TimeoutExpired, FileNotFoundError, OSError, subprocess.SubprocessError) as exc:
+            log.error("Post-processing recording with ffmpeg failed: %s", exc)
+            notify("Share-L Ошибка", "Ошибка обработки видео через FFmpeg.")
 
         self.cleanup_temp()
 
@@ -292,7 +359,10 @@ class RecordControlBar(QWidget):
                     notify("Share-L Upload", f"Запись выгружена:\n{url}")
             else:
                 copy_text_to_clipboard(final_path)
-                notify("Share-L Запись готова", f"Сохранено: {os.path.basename(final_path)}\n(Путь скопирован в буфер)")
+                notify(
+                    "Share-L Запись готова",
+                    f"Сохранено: {os.path.basename(final_path)}\n(Путь скопирован в буфер)",
+                )
             cfg.add_history_entry(final_path, url=url)
             self.recording_finished.emit(final_path)
 
@@ -301,10 +371,8 @@ class RecordControlBar(QWidget):
     def cancel_recording(self):
         self.ui_timer.stop()
         self.border_win.close()
-        if self.proc and self.proc.poll() is None:
-            self.proc.kill()
-        if self.audio_proc and self.audio_proc.poll() is None:
-            self.audio_proc.kill()
+        terminate_process_safely(self.proc, sig=signal.SIGKILL, timeout_sec=2.0)
+        terminate_process_safely(self.audio_proc, sig=signal.SIGKILL, timeout_sec=2.0)
         self.cleanup_temp()
         self.close()
 
@@ -313,5 +381,5 @@ class RecordControlBar(QWidget):
             if p and os.path.exists(p):
                 try:
                     os.remove(p)
-                except Exception:
-                    pass
+                except OSError as exc:
+                    log.debug("Failed to remove temp recording file %s: %s", p, exc)

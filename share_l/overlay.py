@@ -598,13 +598,13 @@ class ShareLOverlay(QWidget):
 
         if cfg.get("task_run_ocr"):
             ocr_txt = run_ocr(fp)
-            if ocr_txt:
+            if ocr_txt and not cfg.get("task_copy_image"):
                 copy_text_to_clipboard(ocr_txt)
                 notify("Share-L OCR", f"Текст скопирован:\n{ocr_txt[:100]}", fp)
 
         if cfg.get("task_scan_qr"):
             qr_txt = decode_qr(fp)
-            if qr_txt:
+            if qr_txt and not cfg.get("task_copy_image"):
                 copy_text_to_clipboard(qr_txt)
                 notify("Share-L QR", f"QR декодирован:\n{qr_txt}", fp)
 

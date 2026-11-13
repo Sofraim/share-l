@@ -1,3 +1,4 @@
+import logging
 import os
 import hashlib
 from PyQt6.QtWidgets import (
@@ -46,8 +47,8 @@ class QRDialog(QDialog):
         if os.path.exists(self.tmp_qr):
             try:
                 os.remove(self.tmp_qr)
-            except Exception:
-                pass
+            except OSError as exc:
+                logging.getLogger("share_l.tools").debug("Failed to remove temp QR file: %s", exc)
         super().closeEvent(event)
 
 class HashDialog(QDialog):

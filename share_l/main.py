@@ -1,6 +1,10 @@
+"""Entry point for Share-L."""
+
 import os
 import sys
 from .config import get_secure_temp_file
+from .logging_setup import setup_logging
+
 
 def drop_root_privileges_safely():
     if os.geteuid() != 0:
@@ -17,9 +21,12 @@ def drop_root_privileges_safely():
         os.setgid(gid)
         os.setuid(uid)
 
+
 def main():
     drop_root_privileges_safely()
     from .backends import capture_full_screen, notify
+
+    setup_logging(notify_callback=lambda title, body: notify(title, body))
 
     for flag, mode in (("--region", "region"), ("--video", "record_mp4"), ("--gif", "record_gif")):
         if flag in sys.argv:
@@ -30,6 +37,7 @@ def main():
             os.environ["QT_QPA_PLATFORM"] = "xcb"
             from PyQt6.QtWidgets import QApplication
             from .overlay import ShareLOverlay
+
             app = QApplication(sys.argv)
             ov = ShareLOverlay(tmp_file, mode=mode)
             ov.destroyed.connect(lambda: os.remove(tmp_file) if os.path.exists(tmp_file) else None)
@@ -40,6 +48,7 @@ def main():
     os.environ["QT_QPA_PLATFORM"] = "xcb"
     from PyQt6.QtWidgets import QApplication
     from .dashboard import ShareLDashboard
+
     app = QApplication(sys.argv)
     win = ShareLDashboard()
     if "--daemon" in sys.argv:
@@ -47,6 +56,7 @@ def main():
     else:
         win.show()
     sys.exit(app.exec())
+
 
 if __name__ == "__main__":
     main()

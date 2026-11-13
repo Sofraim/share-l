@@ -1,3 +1,4 @@
+import logging
 import os
 import ast
 import glob
@@ -10,10 +11,11 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt, QSize, QTimer, QObject, pyqtSignal
 from PyQt6.QtGui import QPixmap, QIcon, QAction, QMovie
+from . import __version__
 from .config import cfg, get_secure_temp_file
 from .backends import (
     capture_full_screen, copy_image_to_clipboard, upload_file,
-    run_ocr, decode_qr, copy_text_to_clipboard, notify
+    run_ocr, copy_text_to_clipboard, notify
 )
 from .overlay import ShareLOverlay
 from .tools import QRDialog, HashDialog
@@ -21,7 +23,7 @@ from .tools import QRDialog, HashDialog
 try:
     from pynput import keyboard as pynput_kb
     HAS_PYNPUT = True
-except Exception:
+except ImportError:
     HAS_PYNPUT = False
 
 
@@ -32,7 +34,7 @@ class HotkeyBridge(QObject):
 class ShareLDashboard(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Share-L v1.2.0")
+        self.setWindowTitle(f"Share-L v{__version__}")
         self.resize(1080, 680)
         self.active_overlay = None
         self.force_quit = False
@@ -80,7 +82,7 @@ class ShareLDashboard(QMainWindow):
         sb_layout.setContentsMargins(10, 14, 10, 14)
         sb_layout.setSpacing(6)
 
-        title_lbl = QLabel("⚡ Share-L v1.2")
+        title_lbl = QLabel(f"⚡ Share-L v{__version__}")
         title_lbl.setStyleSheet("font-size: 20px; font-weight: bold; color: #00a8fc; padding: 6px 4px;")
         sb_layout.addWidget(title_lbl)
 
@@ -465,7 +467,8 @@ class ShareLDashboard(QMainWindow):
             else:
                 try:
                     cur_list = list(ast.literal_eval(cur_raw))
-                except Exception:
+                except (ValueError, SyntaxError) as exc:
+                    logging.getLogger("share_l.dashboard").warning("Failed to parse gsettings keybindings: %s", exc)
                     cur_list = []
 
             cur_list = [p for p in cur_list if "sharex" not in p]
@@ -487,7 +490,8 @@ class ShareLDashboard(QMainWindow):
 
             if not silent:
                 notify("Share-L", "Горячие клавиши для скриншотов и записи MP4/GIF обновлены!")
-        except Exception as e:
+        except (subprocess.SubprocessError, OSError) as e:
+            logging.getLogger("share_l.dashboard").warning("Hotkey registration error: %s", e)
             if not silent:
                 notify("Share-L", f"Ошибка привязки: {e}")
 
@@ -501,14 +505,14 @@ class ShareLDashboard(QMainWindow):
                 try:
                     if key == pynput_kb.Key.print_screen:
                         self.hk_bridge.trigger_region.emit()
-                except Exception:
-                    pass
+                except OSError as exc:
+                    logging.getLogger("share_l.dashboard").debug("Cleanup or listener error: %s", exc)
 
             self.kb_listener = pynput_kb.Listener(on_press=on_press)
             self.kb_listener.daemon = True
             self.kb_listener.start()
-        except Exception:
-            pass
+        except (OSError, RuntimeError) as exc:
+            logging.getLogger("share_l.dashboard").warning("Failed to start pynput listener: %s", exc)
 
     def init_tray(self):
         self.tray = QSystemTrayIcon(self)
@@ -587,8 +591,8 @@ class ShareLDashboard(QMainWindow):
             if os.path.exists(tmp_file):
                 try:
                     os.remove(tmp_file)
-                except Exception:
-                    pass
+                except OSError as exc:
+                    logging.getLogger("share_l.dashboard").debug("Cleanup or listener error: %s", exc)
             return
 
         self.active_overlay = ShareLOverlay(tmp_file, mode=mode)
