@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -e
 
-VERSION="1.1.0"
+VERSION="$(python3 -c 'from share_l import __version__; print(__version__)')"
 BUILD_DIR="build_deb"
 
 echo "📦 Сборка .deb пакета для Share-L..."

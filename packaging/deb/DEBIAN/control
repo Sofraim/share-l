@@ -1,5 +1,5 @@
 Package: share-l
-Version: 1.1.0
+Version: dynamic
 Section: utils
 Priority: optional
 Architecture: all

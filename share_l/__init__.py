@@ -1,2 +1,3 @@
-__version__ = "1.0.0"
-__app_name__ = "Share-L for Linux"
+"""Share-L package metadata."""
+
+__version__ = "1.2.0"
