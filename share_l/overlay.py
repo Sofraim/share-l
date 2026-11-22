@@ -1,3 +1,6 @@
+"""Fullscreen multi-monitor capture overlay and annotation editor."""
+
+import logging
 import os
 from datetime import datetime
 from PyQt6.QtWidgets import (
@@ -6,24 +9,32 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, QRect, QPoint, QPointF, pyqtSignal
 from PyQt6.QtGui import (
     QPainter, QPixmap, QImage, QColor, QPen, QFont,
-    QPolygonF, QCursor, QGuiApplication, QPainterPath
+    QPolygonF, QCursor, QPainterPath
 )
 from .config import cfg
 from .effects import apply_image_effects
 from .recorder import RecordControlBar
+from .screens import (
+    get_virtual_desktop,
+    compute_display_rect,
+    logical_rect_to_physical_crop,
+)
 from .backends import (
     copy_image_to_clipboard, copy_text_to_clipboard, notify,
     run_ocr, decode_qr, upload_file, get_visible_windows_rects,
     strip_image_metadata
 )
 
+log = logging.getLogger("share_l.overlay")
+
+
 class PinnedWindow(QWidget):
     def __init__(self, pixmap: QPixmap, pos: QPoint):
         super().__init__()
         self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint |
-            Qt.WindowType.WindowStaysOnTopHint |
-            Qt.WindowType.Tool
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
         )
         self.pixmap = pixmap
         self.opacity_level = 1.0
@@ -55,26 +66,45 @@ class PinnedWindow(QWidget):
 class ShareLOverlay(QWidget):
     capture_completed = pyqtSignal(str)
 
-    def __init__(self, img_path: str, mode: str = "region"):
+    def __init__(self, img_path: str, mode: str = "region", virtual_desktop=None):
         super().__init__()
         self.mode = mode
         self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint |
-            Qt.WindowType.WindowStaysOnTopHint |
-            Qt.WindowType.BypassWindowManagerHint
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.BypassWindowManagerHint
         )
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.BlankCursor)
 
-        raw = QImage(img_path)
-        screen_geo = QGuiApplication.primaryScreen().geometry()
-        self.setGeometry(screen_geo)
-        self.bg_pixmap = QPixmap.fromImage(raw).scaled(
-            screen_geo.size(),
-            Qt.AspectRatioMode.IgnoreAspectRatio,
-            Qt.TransformationMode.SmoothTransformation
+        self.vd = virtual_desktop or get_virtual_desktop()
+        self.setGeometry(self.vd.x, self.vd.y, self.vd.width, self.vd.height)
+
+        self.native_image = QImage(img_path)
+        if self.native_image.isNull():
+            self.native_image = QImage(self.vd.width, self.vd.height, QImage.Format.Format_ARGB32)
+            self.native_image.fill(Qt.GlobalColor.black)
+        self.native_pixmap = QPixmap.fromImage(self.native_image)
+
+        dx, dy, dw, dh = compute_display_rect(
+            (self.vd.width, self.vd.height),
+            (self.native_pixmap.width(), self.native_pixmap.height()),
         )
+        self.display_rect = QRect(dx, dy, dw, dh)
+
+        # Build logical display canvas with KeepAspectRatio
+        self.bg_pixmap = QPixmap(self.vd.width, self.vd.height)
+        self.bg_pixmap.fill(Qt.GlobalColor.black)
+        scaled_for_view = self.native_pixmap.scaled(
+            dw,
+            dh,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        bp = QPainter(self.bg_pixmap)
+        bp.drawPixmap(dx, dy, scaled_for_view)
+        bp.end()
         self.bg_image = self.bg_pixmap.toImage()
 
         self.window_rects = [QRect(*r) for r in get_visible_windows_rects()] if cfg.get("smart_window_snap") else []
@@ -174,9 +204,10 @@ class ShareLOverlay(QWidget):
         self.toolbar.hide()
 
     def start_region_recording(self, fmt: str):
-        target = self.selection if not self.selection.isNull() and self.selection.width() >= 16 else self.rect()
+        target = self.selection if not self.selection.isNull() and self.selection.width() >= 16 else self.display_rect
+        global_rect = QRect(target.x() + self.vd.x, target.y() + self.vd.y, target.width(), target.height())
         self.hide()
-        self.rec_bar = RecordControlBar(target, fmt=fmt)
+        self.rec_bar = RecordControlBar(global_rect, fmt=fmt, virtual_desktop=self.vd)
         self.rec_bar.recording_finished.connect(self.capture_completed.emit)
         self.rec_bar.destroyed.connect(self.close)
         self.rec_bar.show()
@@ -211,6 +242,14 @@ class ShareLOverlay(QWidget):
         self.toolbar.move(x, y)
         self.toolbar.show()
 
+    def sample_native_color(self, logical_pos: QPoint) -> QColor:
+        px, py, _, _ = logical_rect_to_physical_crop(
+            (logical_pos.x(), logical_pos.y(), 1, 1),
+            (self.vd.width, self.vd.height),
+            (self.native_image.width(), self.native_image.height()),
+        )
+        return self.native_image.pixelColor(px, py)
+
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.RightButton:
             if not self.selection.isNull():
@@ -227,10 +266,7 @@ class ShareLOverlay(QWidget):
         if event.button() == Qt.MouseButton.LeftButton:
             pos = event.pos()
             if self.mode == "color_picker":
-                px_c = self.bg_image.pixelColor(
-                    max(0, min(pos.x(), self.bg_image.width() - 1)),
-                    max(0, min(pos.y(), self.bg_image.height() - 1))
-                ).name().upper()
+                px_c = self.sample_native_color(pos).name().upper()
                 copy_text_to_clipboard(px_c)
                 notify("Share-L Пипетка", f"Цвет {px_c} скопирован в буфер обмена!")
                 self.close()
@@ -263,10 +299,7 @@ class ShareLOverlay(QWidget):
                             "color": self.draw_color
                         })
                 else:
-                    sample_c = self.bg_image.pixelColor(
-                        max(0, min(pos.x(), self.bg_image.width() - 1)),
-                        max(0, min(pos.y(), self.bg_image.height() - 1))
-                    )
+                    sample_c = self.sample_native_color(pos)
                     self.drawing = True
                     self.current_action = {
                         "type": self.current_tool, "start": pos, "end": pos,
@@ -348,11 +381,7 @@ class ShareLOverlay(QWidget):
         elif key == Qt.Key.Key_Z and (mods & Qt.KeyboardModifier.ControlModifier):
             self.undo_last()
         elif key == Qt.Key.Key_C and not (mods & Qt.KeyboardModifier.ControlModifier):
-            mx, my = self.mouse_pos.x(), self.mouse_pos.y()
-            px_c = self.bg_image.pixelColor(
-                max(0, min(mx, self.bg_image.width() - 1)),
-                max(0, min(my, self.bg_image.height() - 1))
-            ).name().upper()
+            px_c = self.sample_native_color(self.mouse_pos).name().upper()
             copy_text_to_clipboard(px_c)
             notify("Share-L Пипетка", f"Цвет {px_c} скопирован!")
             self.close()
@@ -363,41 +392,40 @@ class ShareLOverlay(QWidget):
         elif key == Qt.Key.Key_U:
             self.upload_selection()
 
-    def render_canvas(self, p: QPainter):
-        p.drawPixmap(0, 0, self.bg_pixmap)
+    def render_annotations_on_painter(self, p: QPainter, source_pixmap: QPixmap):
         items = self.annotations + ([self.current_action] if self.current_action else [])
         for it in items:
             t = it["type"]
             if t == "blur":
-                r = QRect(it["start"], it["end"]).normalized().intersected(self.bg_pixmap.rect())
+                r = QRect(it["start"], it["end"]).normalized().intersected(source_pixmap.rect())
                 if r.width() > 4 and r.height() > 4:
-                    sub = self.bg_pixmap.copy(r)
+                    sub = source_pixmap.copy(r)
                     sm = sub.scaled(
                         max(1, r.width() // 12), max(1, r.height() // 12),
-                        Qt.AspectRatioMode.IgnoreAspectRatio,
+                        Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                         Qt.TransformationMode.FastTransformation
                     )
                     px = sm.scaled(
                         r.width(), r.height(),
-                        Qt.AspectRatioMode.IgnoreAspectRatio,
+                        Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                         Qt.TransformationMode.FastTransformation
                     )
-                    p.drawPixmap(r.topLeft(), px)
+                    p.drawPixmap(r.topLeft(), px.copy(0, 0, r.width(), r.height()))
             elif t == "magnify":
-                r = QRect(it["start"], it["end"]).normalized().intersected(self.bg_pixmap.rect())
+                r = QRect(it["start"], it["end"]).normalized().intersected(source_pixmap.rect())
                 if r.width() > 10 and r.height() > 10:
                     center = r.center()
                     src_w, src_h = max(4, r.width() // 2), max(4, r.height() // 2)
-                    src_rect = QRect(center.x() - src_w // 2, center.y() - src_h // 2, src_w, src_h).intersected(self.bg_pixmap.rect())
-                    zoomed = self.bg_pixmap.copy(src_rect).scaled(
-                        r.size(), Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation
+                    src_rect = QRect(center.x() - src_w // 2, center.y() - src_h // 2, src_w, src_h).intersected(source_pixmap.rect())
+                    zoomed = source_pixmap.copy(src_rect).scaled(
+                        r.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation
                     )
                     p.save()
                     p.setRenderHint(QPainter.RenderHint.Antialiasing)
                     path = QPainterPath()
                     path.addEllipse(QRect(r.topLeft(), r.size()))
                     p.setClipPath(path)
-                    p.drawPixmap(r.topLeft(), zoomed)
+                    p.drawPixmap(r.topLeft(), zoomed.copy(0, 0, r.width(), r.height()))
                     p.restore()
                     p.setPen(QPen(it["color"], 3))
                     p.setBrush(Qt.BrushStyle.NoBrush)
@@ -462,6 +490,10 @@ class ShareLOverlay(QWidget):
                 p.setFont(QFont("Sans", it["size"], QFont.Weight.Bold))
                 p.drawText(it["pos"], it["text"])
 
+    def render_canvas(self, p: QPainter):
+        p.drawPixmap(0, 0, self.bg_pixmap)
+        self.render_annotations_on_painter(p, self.bg_pixmap)
+
     def draw_arrow(self, p, start, end, color, width):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
@@ -500,10 +532,14 @@ class ShareLOverlay(QWidget):
             p.setPen(QPen(Qt.GlobalColor.black, 1, Qt.PenStyle.DashLine))
             p.drawRect(self.selection)
 
-            w_px, h_px = self.selection.width(), self.selection.height()
-            diag = int((w_px**2 + h_px**2) ** 0.5)
-            angle_txt = f" | Перо: {self.stroke_width}px" if self.mode != "ruler" else f" | Площадь: {w_px*h_px}px²"
-            txt = f"X:{self.selection.x()} Y:{self.selection.y()} | {w_px}×{h_px} px (Диаг: {diag}px){angle_txt}"
+            _, _, phys_w, phys_h = logical_rect_to_physical_crop(
+                (self.selection.x(), self.selection.y(), self.selection.width(), self.selection.height()),
+                (self.vd.width, self.vd.height),
+                (self.native_pixmap.width(), self.native_pixmap.height()),
+            )
+            diag = int((phys_w**2 + phys_h**2) ** 0.5)
+            angle_txt = f" | Перо: {self.stroke_width}px" if self.mode != "ruler" else f" | Площадь: {phys_w*phys_h}px²"
+            txt = f"X:{self.selection.x()} Y:{self.selection.y()} | {phys_w}×{phys_h} px (Диаг: {diag}px){angle_txt}"
             p.setFont(QFont("Monospace", 9, QFont.Weight.Bold))
             tw = p.fontMetrics().horizontalAdvance(txt) + 16
             by = max(4, self.selection.top() - 26)
@@ -528,7 +564,7 @@ class ShareLOverlay(QWidget):
 
                 src = QRect(mx - gc // 2, my - gc // 2, gc, gc)
                 sub = self.bg_pixmap.copy(src).scaled(
-                    ms, ms, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.FastTransformation
+                    ms, ms, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation
                 )
                 p.drawPixmap(bx, by, sub)
 
@@ -545,10 +581,7 @@ class ShareLOverlay(QWidget):
                 p.setPen(QPen(Qt.GlobalColor.white, 2))
                 p.drawRect(bx, by, ms, ms)
 
-                px_c = self.bg_image.pixelColor(
-                    max(0, min(mx, self.bg_image.width() - 1)),
-                    max(0, min(my, self.bg_image.height() - 1))
-                )
+                px_c = self.sample_native_color(self.mouse_pos)
                 c_str = f"({mx},{my}) {px_c.name().upper()} [C]"
                 p.fillRect(QRect(bx, by + ms + 2, ms + 20, 22), QColor(20, 20, 20, 235))
                 p.fillRect(QRect(bx + 4, by + ms + 6, 14, 14), px_c)
@@ -566,16 +599,34 @@ class ShareLOverlay(QWidget):
         fname = datetime.now().strftime(pattern) + f".{ext}"
         return os.path.join(base_dir, fname)
 
-    def get_cropped_pixmap_and_save(self):
-        if self.selection.isNull() or self.selection.width() < 2:
-            self.selection = self.rect()
-        fc = QPixmap(self.size())
-        cp = QPainter(fc)
-        self.render_canvas(cp)
-        cp.end()
-        crop = fc.copy(self.selection)
-        crop = apply_image_effects(crop)
+    def render_native_crop(self) -> QPixmap:
+        """Render background and annotations in native physical resolution and return cropped QPixmap."""
+        if self.selection.isNull() or self.selection.width() < 2 or self.selection.height() < 2:
+            self.selection = QRect(self.display_rect)
 
+        px, py, pw, ph = logical_rect_to_physical_crop(
+            (self.selection.x(), self.selection.y(), self.selection.width(), self.selection.height()),
+            (self.vd.width, self.vd.height),
+            (self.native_pixmap.width(), self.native_pixmap.height()),
+        )
+
+        if not self.annotations and not self.current_action:
+            crop = self.native_pixmap.copy(QRect(px, py, pw, ph))
+        else:
+            native_canvas = QPixmap(self.native_pixmap)
+            scale_x = self.native_pixmap.width() / max(1, self.display_rect.width())
+            scale_y = self.native_pixmap.height() / max(1, self.display_rect.height())
+            cp = QPainter(native_canvas)
+            cp.scale(scale_x, scale_y)
+            cp.translate(-self.display_rect.x(), -self.display_rect.y())
+            self.render_annotations_on_painter(cp, self.bg_pixmap)
+            cp.end()
+            crop = native_canvas.copy(QRect(px, py, pw, ph))
+
+        return apply_image_effects(crop)
+
+    def get_cropped_pixmap_and_save(self):
+        crop = self.render_native_crop()
         fp = self.build_save_path()
         fmt = (cfg.get("image_format") or "png").upper()
         crop.save(fp, fmt, int(cfg.get("jpeg_quality") or 95))

@@ -10,3 +10,7 @@
 ## T2 — Logging, Subprocess Resilience, and Zombie Prevention
 - **Rotating log location**: `~/.local/state/share-l/share-l.log` (`1 MB x 3`), log level controlled by `SHARE_L_LOG`.
 - **Process termination**: `terminate_process_safely()` in `share_l/recorder.py` sends `SIGTERM`, escalates to `SIGKILL` on timeout, and calls `wait()` to prevent zombie `ffmpeg` processes.
+
+## T3 — Multi-Monitor Virtual Desktop and HiDPI Handling
+- **Single virtual desktop overlay window**: Chose a single `ShareLOverlay` window spanning the bounding virtual rectangle `(vd.x, vd.y, vd.width, vd.height)` of all `QGuiApplication.screens()` rather than separate per-screen windows, allowing seamless region selection across monitor boundaries.
+- **Native resolution preservation**: `ShareLOverlay` retains `self.native_image` / `self.native_pixmap` at full physical resolution, uses `KeepAspectRatio` for display, and maps logical selection rectangles back to physical pixels via `logical_rect_to_physical_crop()` in `share_l/screens.py`.

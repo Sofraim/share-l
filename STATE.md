@@ -1,12 +1,11 @@
 ## STATE
-- Выполнено: T1, T2
-- В работе: Переход к T3 (Мониторы и HiDPI — виртуальный десктоп и отказ от IgnoreAspectRatio)
-- Тесты: `QT_QPA_PLATFORM=offscreen pytest -v` (9 passed) и `ruff check share_l tests` (All checks passed)
+- Выполнено: T1, T2, T3
+- В работе: Переход к T4 («В редактор» из истории без искажения пропорций)
+- Тесты: `QT_QPA_PLATFORM=offscreen python3 -m pytest -v` (12 passed) и `python3 -m ruff check share_l tests` (All checks passed)
 - Не проверено на живой сессии:
-  - Захват видео через D-Bus `org.gnome.Shell.Screencast` на новых версиях GNOME Shell (в случае отказа срабатывает авто-фоллбэк на `wf-recorder` / `ffmpeg x11grab`).
+  - Отрисовка оверлея на физической двухмониторной конфигурации и реальном HiDPI мониторе в живой сессии Wayland/X11 (проверено юнит-тестами с синтетическими экранами 3840x1080 и 4K DPR=2).
 - Решения (DECISIONS.md):
-  - Единая версия `1.2.0` в `share_l/__init__.py`; сохранены `recorder.py` и `Pillow` по согласованию с ревью Claude.
-  - Логи пишутся в `~/.local/state/share-l/share-l.log` (1 МБ × 3), `sys.excepthook` перехватывает исключения в слотах PyQt6.
-  - Все вызовы `subprocess` защищены от `TimeoutExpired`/`FileNotFoundError`/`OSError`, дочерние процессы записи принудительно очищаются через `kill() + wait()`.
+  - Выбран единый полноэкранный виджет оверлея на весь виртуальный десктоп (`compute_virtual_desktop`), чтобы можно было выделять область на стыке двух мониторов.
+  - Полностью удалён `IgnoreAspectRatio`; кроп и аннотации рендерятся в нативном физическом разрешении снимка.
 - Риски и вопросы к человеку: Нет блокеров.
-- Следующий шаг: T3 — создание `share_l/screens.py` (расчёт виртуального прямоугольника всех экранов `QGuiApplication.screens()`, учёт `devicePixelRatio` и кроп в нативном разрешении без `IgnoreAspectRatio`).
+- Следующий шаг: T4 — режим редактирования готового файла из истории в `ShareLOverlay` и `ShareLDashboard` (центрирование с `KeepAspectRatio`, сохранение в исходном разрешении с суффиксом `_edit` или перезаписью).

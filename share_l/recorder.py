@@ -14,6 +14,7 @@ from PyQt6.QtCore import Qt, QTimer, QRect, QPoint, pyqtSignal
 from PyQt6.QtGui import QPainter, QColor, QPen
 from .config import cfg, get_secure_temp_file
 from .backends import get_wayland_env, notify, upload_file, copy_text_to_clipboard
+from .screens import get_virtual_desktop
 
 log = logging.getLogger("share_l.recorder")
 
@@ -108,8 +109,9 @@ class RecordingBorderOverlay(QWidget):
 class RecordControlBar(QWidget):
     recording_finished = pyqtSignal(str)
 
-    def __init__(self, rect: QRect, fmt: str = "mp4"):
+    def __init__(self, rect: QRect, fmt: str = "mp4", virtual_desktop=None):
         super().__init__()
+        self.vd = virtual_desktop or get_virtual_desktop()
         self.capture_rect = rect
         self.fmt = fmt.lower()
         self.setWindowFlags(
@@ -148,10 +150,12 @@ class RecordControlBar(QWidget):
         layout.addWidget(self.btn_cancel)
 
         self.adjustSize()
-        bx = max(10, rect.left())
+        min_x = self.vd.x + 10
+        max_bottom = self.vd.y + self.vd.height - 40
+        bx = max(min_x, rect.left())
         by = rect.bottom() + 10
-        if by + self.height() > 1040:
-            by = max(10, rect.top() - self.height() - 10)
+        if by + self.height() > max_bottom:
+            by = max(self.vd.y + 10, rect.top() - self.height() - 10)
         self.move(bx, by)
 
         self.border_win = RecordingBorderOverlay(rect)
@@ -183,6 +187,13 @@ class RecordControlBar(QWidget):
         mins, secs = divmod(elapsed, 60)
         badge = "🎞 GIF" if self.fmt == "gif" else "🎥 MP4"
         self.timer_lbl.setText(f"🔴 {badge} {mins:02d}:{secs:02d}")
+
+    def _resolve_screen_dpr(self) -> float:
+        cx, cy = self.capture_rect.center().x(), self.capture_rect.center().y()
+        for s in self.vd.screens:
+            if s.x <= cx < s.x + s.width and s.y <= cy < s.y + s.height:
+                return max(1.0, float(s.dpr))
+        return max(1.0, float(self.vd.max_dpr))
 
     def start_backend(self):
         if not shutil.which("ffmpeg"):
@@ -242,9 +253,15 @@ class RecordControlBar(QWidget):
             except (FileNotFoundError, OSError, subprocess.SubprocessError) as exc:
                 log.warning("wf-recorder backend failed to start: %s", exc)
 
+        dpr = self._resolve_screen_dpr()
+        phys_x = int(round(x * dpr)) & ~1
+        phys_y = int(round(y * dpr)) & ~1
+        phys_w = max(16, int(round(w * dpr)) & ~1)
+        phys_h = max(16, int(round(h * dpr)) & ~1)
+
         tmp_mp4 = get_secure_temp_file("rec_x11_", "mp4")
         display = env.get("DISPLAY", ":0")
-        cmd = build_ffmpeg_x11grab_cmd(display, x, y, w, h, fps, tmp_mp4)
+        cmd = build_ffmpeg_x11grab_cmd(display, phys_x, phys_y, phys_w, phys_h, fps, tmp_mp4)
         try:
             self.proc = subprocess.Popen(
                 cmd,
