@@ -1,7 +1,7 @@
 """Multi-monitor virtual desktop geometry and HiDPI coordinate mapping."""
 
 from dataclasses import dataclass
-from typing import List, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 from PyQt6.QtCore import QRect
 from PyQt6.QtGui import QGuiApplication, QImage
 
@@ -63,13 +63,21 @@ def get_virtual_desktop() -> VirtualDesktop:
 
 
 def compute_display_rect(
-    virtual_size: Tuple[int, int], image_size: Tuple[int, int]
+    virtual_size: Tuple[int, int],
+    image_size: Tuple[int, int],
+    allow_upscale: bool = True,
+    padding: int = 0,
 ) -> Tuple[int, int, int, int]:
     """Fit image_size inside virtual_size preserving aspect ratio (KeepAspectRatio), centered."""
     vw, vh = max(1, virtual_size[0]), max(1, virtual_size[1])
     iw, ih = max(1, image_size[0]), max(1, image_size[1])
 
-    scale = min(vw / iw, vh / ih)
+    avail_w = max(1, vw - padding * 2)
+    avail_h = max(1, vh - padding * 2)
+    scale = min(avail_w / iw, avail_h / ih)
+    if not allow_upscale:
+        scale = min(1.0, scale)
+
     disp_w = max(1, int(round(iw * scale)))
     disp_h = max(1, int(round(ih * scale)))
     disp_x = (vw - disp_w) // 2
@@ -81,13 +89,18 @@ def logical_rect_to_physical_crop(
     logical_rect: Tuple[int, int, int, int],
     virtual_size: Tuple[int, int],
     image_size: Tuple[int, int],
+    display_rect: Optional[Tuple[int, int, int, int]] = None,
 ) -> Tuple[int, int, int, int]:
     """Map a logical selection (x, y, w, h) on the overlay to physical pixels in the native image."""
     lx, ly, lw, lh = logical_rect
     iw, ih = max(1, image_size[0]), max(1, image_size[1])
-    disp_x, disp_y, disp_w, disp_h = compute_display_rect(virtual_size, image_size)
+    if display_rect is None:
+        disp_x, disp_y, disp_w, disp_h = compute_display_rect(virtual_size, image_size)
+    else:
+        disp_x, disp_y, disp_w, disp_h = display_rect
+    disp_w = max(1, disp_w)
+    disp_h = max(1, disp_h)
 
-    # Intersect logical selection with the active image display area
     sel_left = max(disp_x, min(lx, disp_x + disp_w))
     sel_top = max(disp_y, min(ly, disp_y + disp_h))
     sel_right = max(sel_left, min(lx + lw, disp_x + disp_w))
@@ -109,12 +122,16 @@ def logical_rect_to_physical_crop(
 
 
 def crop_native_qimage(
-    native_image: QImage, logical_rect: QRect, virtual_size: Tuple[int, int]
+    native_image: QImage,
+    logical_rect: QRect,
+    virtual_size: Tuple[int, int],
+    display_rect: Optional[Tuple[int, int, int, int]] = None,
 ) -> QImage:
     """Crop a QImage in its native resolution using logical overlay coordinates."""
     px, py, pw, ph = logical_rect_to_physical_crop(
         (logical_rect.x(), logical_rect.y(), logical_rect.width(), logical_rect.height()),
         virtual_size,
         (native_image.width(), native_image.height()),
+        display_rect=display_rect,
     )
     return native_image.copy(QRect(px, py, pw, ph))

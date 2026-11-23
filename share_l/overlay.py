@@ -28,6 +28,21 @@ from .backends import (
 log = logging.getLogger("share_l.overlay")
 
 
+def build_edit_save_path(source_path: str, overwrite: bool = False) -> str:
+    """Return output path for an edited file: original path on overwrite, else sibling with _edit suffix."""
+    if overwrite:
+        return source_path
+    root, ext = os.path.splitext(source_path)
+    if not ext:
+        ext = ".png"
+    candidate = f"{root}_edit{ext}"
+    counter = 2
+    while os.path.exists(candidate):
+        candidate = f"{root}_edit_{counter}{ext}"
+        counter += 1
+    return candidate
+
+
 class PinnedWindow(QWidget):
     def __init__(self, pixmap: QPixmap, pos: QPoint):
         super().__init__()
@@ -69,6 +84,8 @@ class ShareLOverlay(QWidget):
     def __init__(self, img_path: str, mode: str = "region", virtual_desktop=None):
         super().__init__()
         self.mode = mode
+        self.source_path = img_path
+        self.is_edit_mode = mode == "edit"
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
@@ -76,13 +93,14 @@ class ShareLOverlay(QWidget):
         )
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setCursor(Qt.CursorShape.BlankCursor)
+        self.setCursor(Qt.CursorShape.CrossCursor if self.is_edit_mode else Qt.CursorShape.BlankCursor)
 
         self.vd = virtual_desktop or get_virtual_desktop()
         self.setGeometry(self.vd.x, self.vd.y, self.vd.width, self.vd.height)
 
         self.native_image = QImage(img_path)
         if self.native_image.isNull():
+            log.warning("Failed to load image for overlay: %s", img_path)
             self.native_image = QImage(self.vd.width, self.vd.height, QImage.Format.Format_ARGB32)
             self.native_image.fill(Qt.GlobalColor.black)
         self.native_pixmap = QPixmap.fromImage(self.native_image)
@@ -90,12 +108,15 @@ class ShareLOverlay(QWidget):
         dx, dy, dw, dh = compute_display_rect(
             (self.vd.width, self.vd.height),
             (self.native_pixmap.width(), self.native_pixmap.height()),
+            allow_upscale=not self.is_edit_mode,
+            padding=80 if self.is_edit_mode else 0,
         )
+        self._display_rect_tuple = (dx, dy, dw, dh)
         self.display_rect = QRect(dx, dy, dw, dh)
 
         # Build logical display canvas with KeepAspectRatio
         self.bg_pixmap = QPixmap(self.vd.width, self.vd.height)
-        self.bg_pixmap.fill(Qt.GlobalColor.black)
+        self.bg_pixmap.fill(QColor(18, 19, 22) if self.is_edit_mode else Qt.GlobalColor.black)
         scaled_for_view = self.native_pixmap.scaled(
             dw,
             dh,
@@ -107,13 +128,16 @@ class ShareLOverlay(QWidget):
         bp.end()
         self.bg_image = self.bg_pixmap.toImage()
 
-        self.window_rects = [QRect(*r) for r in get_visible_windows_rects()] if cfg.get("smart_window_snap") else []
+        if self.is_edit_mode:
+            self.window_rects = []
+        else:
+            self.window_rects = [QRect(*r) for r in get_visible_windows_rects()] if cfg.get("smart_window_snap") else []
         self.hovered_window = QRect()
 
         self.mouse_pos = self.mapFromGlobal(QCursor.pos())
         self.selecting = False
         self.drawing = False
-        self.selection = QRect()
+        self.selection = QRect(self.display_rect) if self.is_edit_mode else QRect()
         self.start_pt = QPoint()
 
         self.current_tool = None
@@ -125,6 +149,8 @@ class ShareLOverlay(QWidget):
         self.rec_bar = None
 
         self.init_toolbar()
+        if self.is_edit_mode:
+            self.position_toolbar()
 
     def init_toolbar(self):
         self.toolbar = QWidget(self)
@@ -174,15 +200,16 @@ class ShareLOverlay(QWidget):
         btn_undo.clicked.connect(self.undo_last)
         layout.addWidget(btn_undo)
 
-        btn_vid = QPushButton("🎥 MP4")
-        btn_vid.setToolTip("Записать видео выделенной области")
-        btn_vid.clicked.connect(lambda: self.start_region_recording("mp4"))
-        layout.addWidget(btn_vid)
+        if not self.is_edit_mode:
+            btn_vid = QPushButton("🎥 MP4")
+            btn_vid.setToolTip("Записать видео выделенной области")
+            btn_vid.clicked.connect(lambda: self.start_region_recording("mp4"))
+            layout.addWidget(btn_vid)
 
-        btn_gif = QPushButton("🎞 GIF")
-        btn_gif.setToolTip("Записать GIF выделенной области")
-        btn_gif.clicked.connect(lambda: self.start_region_recording("gif"))
-        layout.addWidget(btn_gif)
+            btn_gif = QPushButton("🎞 GIF")
+            btn_gif.setToolTip("Записать GIF выделенной области")
+            btn_gif.clicked.connect(lambda: self.start_region_recording("gif"))
+            layout.addWidget(btn_gif)
 
         btn_pin = QPushButton("📌 Pin (P)")
         btn_pin.clicked.connect(self.pin_selection)
@@ -196,9 +223,18 @@ class ShareLOverlay(QWidget):
         btn_up.clicked.connect(self.upload_selection)
         layout.addWidget(btn_up)
 
-        btn_save = QPushButton("✔ Готово (Enter)")
+        if self.is_edit_mode:
+            btn_overwrite = QPushButton("💾 Перезаписать")
+            btn_overwrite.setToolTip("Перезаписать исходный файл")
+            btn_overwrite.clicked.connect(lambda: self.execute_after_capture_tasks(overwrite=True))
+            layout.addWidget(btn_overwrite)
+
+            btn_save = QPushButton("✔ Сохранить (_edit)")
+        else:
+            btn_save = QPushButton("✔ Готово (Enter)")
+
         btn_save.setStyleSheet("background: #238636; color: white; border-color: #2ea043;")
-        btn_save.clicked.connect(self.execute_after_capture_tasks)
+        btn_save.clicked.connect(lambda: self.execute_after_capture_tasks(overwrite=False))
         layout.addWidget(btn_save)
 
         self.toolbar.hide()
@@ -247,12 +283,13 @@ class ShareLOverlay(QWidget):
             (logical_pos.x(), logical_pos.y(), 1, 1),
             (self.vd.width, self.vd.height),
             (self.native_image.width(), self.native_image.height()),
+            display_rect=self._display_rect_tuple,
         )
         return self.native_image.pixelColor(px, py)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.RightButton:
-            if not self.selection.isNull():
+            if not self.selection.isNull() and not self.is_edit_mode:
                 self.selection = QRect()
                 self.annotations.clear()
                 self.current_tool = None
@@ -313,6 +350,8 @@ class ShareLOverlay(QWidget):
         self.mouse_pos = event.pos()
         if self.selecting:
             self.selection = QRect(self.start_pt, self.mouse_pos).normalized()
+            if self.is_edit_mode:
+                self.selection = self.selection.intersected(self.display_rect)
         elif self.drawing and self.current_action:
             self.current_action["end"] = self.mouse_pos
             if self.current_action["type"] in ("pen", "highlight"):
@@ -330,6 +369,11 @@ class ShareLOverlay(QWidget):
             if self.selecting:
                 self.selecting = False
                 if self.selection.width() < 6 and self.selection.height() < 6:
+                    if self.is_edit_mode:
+                        self.selection = QRect(self.display_rect)
+                        self.position_toolbar()
+                        self.update()
+                        return
                     if not self.hovered_window.isNull():
                         self.selection = self.hovered_window
                     else:
@@ -350,7 +394,7 @@ class ShareLOverlay(QWidget):
                     self.start_region_recording(fmt)
                     return
 
-                if not cfg.get("task_open_editor"):
+                if not self.is_edit_mode and not cfg.get("task_open_editor"):
                     self.execute_after_capture_tasks()
                     return
 
@@ -363,7 +407,7 @@ class ShareLOverlay(QWidget):
             self.update()
 
     def mouseDoubleClickEvent(self, event):
-        if not self.selection.isNull():
+        if not self.selection.isNull() and not self.is_edit_mode:
             self.execute_after_capture_tasks()
 
     def wheelEvent(self, event):
@@ -377,7 +421,7 @@ class ShareLOverlay(QWidget):
         if key == Qt.Key.Key_Escape:
             self.close()
         elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            self.execute_after_capture_tasks()
+            self.execute_after_capture_tasks(overwrite=False)
         elif key == Qt.Key.Key_Z and (mods & Qt.KeyboardModifier.ControlModifier):
             self.undo_last()
         elif key == Qt.Key.Key_C and not (mods & Qt.KeyboardModifier.ControlModifier):
@@ -518,7 +562,7 @@ class ShareLOverlay(QWidget):
         cp.end()
 
         p.drawPixmap(0, 0, canvas)
-        p.fillRect(self.rect(), QColor(0, 0, 0, 120))
+        p.fillRect(self.rect(), QColor(0, 0, 0, 140 if self.is_edit_mode else 120))
 
         if self.selection.isNull() and not self.hovered_window.isNull():
             p.drawPixmap(self.hovered_window.topLeft(), canvas, self.hovered_window)
@@ -536,6 +580,7 @@ class ShareLOverlay(QWidget):
                 (self.selection.x(), self.selection.y(), self.selection.width(), self.selection.height()),
                 (self.vd.width, self.vd.height),
                 (self.native_pixmap.width(), self.native_pixmap.height()),
+                display_rect=self._display_rect_tuple,
             )
             diag = int((phys_w**2 + phys_h**2) ** 0.5)
             angle_txt = f" | Перо: {self.stroke_width}px" if self.mode != "ruler" else f" | Площадь: {phys_w*phys_h}px²"
@@ -548,7 +593,7 @@ class ShareLOverlay(QWidget):
             p.setPen(Qt.GlobalColor.white)
             p.drawText(QRect(bx, by, tw, 22), Qt.AlignmentFlag.AlignCenter, txt)
 
-        if self.selecting or self.selection.isNull():
+        if (self.selecting or self.selection.isNull()) and not self.is_edit_mode:
             mx, my = self.mouse_pos.x(), self.mouse_pos.y()
             if cfg.get("show_crosshair"):
                 p.setPen(QPen(QColor(0, 174, 255, 195), 1, Qt.PenStyle.DashLine))
@@ -608,6 +653,7 @@ class ShareLOverlay(QWidget):
             (self.selection.x(), self.selection.y(), self.selection.width(), self.selection.height()),
             (self.vd.width, self.vd.height),
             (self.native_pixmap.width(), self.native_pixmap.height()),
+            display_rect=self._display_rect_tuple,
         )
 
         if not self.annotations and not self.current_action:
@@ -623,18 +669,26 @@ class ShareLOverlay(QWidget):
             cp.end()
             crop = native_canvas.copy(QRect(px, py, pw, ph))
 
+        if self.is_edit_mode:
+            return crop
         return apply_image_effects(crop)
 
-    def get_cropped_pixmap_and_save(self):
+    def get_cropped_pixmap_and_save(self, overwrite: bool = False):
         crop = self.render_native_crop()
-        fp = self.build_save_path()
-        fmt = (cfg.get("image_format") or "png").upper()
-        crop.save(fp, fmt, int(cfg.get("jpeg_quality") or 95))
+        if self.is_edit_mode:
+            fp = build_edit_save_path(self.source_path, overwrite=overwrite)
+            ext = os.path.splitext(fp)[1].lstrip(".").lower()
+        else:
+            fp = self.build_save_path()
+            ext = (cfg.get("image_format") or "png").lower()
+        fmt = "JPEG" if ext in ("jpg", "jpeg") else (ext.upper() or "PNG")
+        if not crop.save(fp, fmt, int(cfg.get("jpeg_quality") or 95)):
+            log.error("Failed to save cropped image to %s (format=%s)", fp, fmt)
         strip_image_metadata(fp)
         return crop, fp
 
-    def execute_after_capture_tasks(self):
-        crop, fp = self.get_cropped_pixmap_and_save()
+    def execute_after_capture_tasks(self, overwrite: bool = False):
+        crop, fp = self.get_cropped_pixmap_and_save(overwrite=overwrite)
         self.hide()
 
         url = ""
@@ -643,29 +697,30 @@ class ShareLOverlay(QWidget):
         if cfg.get("task_copy_image"):
             copy_image_to_clipboard(fp)
 
-        if cfg.get("task_pin_to_screen"):
+        if cfg.get("task_pin_to_screen") and not self.is_edit_mode:
             self.pin_win = PinnedWindow(crop, self.selection.topLeft())
             self.pin_win.show()
 
-        if cfg.get("task_run_ocr"):
+        if cfg.get("task_run_ocr") and not self.is_edit_mode:
             ocr_txt = run_ocr(fp)
             if ocr_txt and not cfg.get("task_copy_image"):
                 copy_text_to_clipboard(ocr_txt)
                 notify("Share-L OCR", f"Текст скопирован:\n{ocr_txt[:100]}", fp)
 
-        if cfg.get("task_scan_qr"):
+        if cfg.get("task_scan_qr") and not self.is_edit_mode:
             qr_txt = decode_qr(fp)
             if qr_txt and not cfg.get("task_copy_image"):
                 copy_text_to_clipboard(qr_txt)
                 notify("Share-L QR", f"QR декодирован:\n{qr_txt}", fp)
 
-        if cfg.get("task_upload"):
+        if cfg.get("task_upload") and not self.is_edit_mode:
             url = upload_file(fp, cfg.get("uploader"))
             if url and cfg.get("task_copy_url"):
                 copy_text_to_clipboard(url)
                 notify("Share-L Upload", f"Ссылка в буфере:\n{url}", fp)
         elif cfg.get("task_show_notification"):
-            notify("Share-L", f"Скриншот сохранен и очищен от метаданных!\n{os.path.basename(fp)}", fp)
+            action_lbl = "Файл перезаписан" if (self.is_edit_mode and overwrite) else "Изображение сохранено"
+            notify("Share-L", f"{action_lbl}!\n{os.path.basename(fp)}", fp)
 
         cfg.add_history_entry(fp, url=url, ocr_text=ocr_txt)
         self.capture_completed.emit(fp)

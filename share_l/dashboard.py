@@ -677,12 +677,11 @@ class ShareLDashboard(QMainWindow):
 
     def edit_selected(self):
         fp = self.current_file()
-        if fp and os.path.exists(fp) and fp.lower().endswith((".png", ".jpg", ".webp")):
-            self.active_overlay = ShareLOverlay(fp)
-            self.active_overlay.selection = self.active_overlay.rect()
-            self.active_overlay.position_toolbar()
+        if fp and os.path.exists(fp) and fp.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+            self.active_overlay = ShareLOverlay(fp, mode="edit")
             self.active_overlay.capture_completed.connect(lambda f: self.load_history())
             self.active_overlay.showFullScreen()
+            self.active_overlay.activateWindow()
 
     def copy_current(self):
         fp = self.current_file()

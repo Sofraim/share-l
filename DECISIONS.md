@@ -14,3 +14,8 @@
 ## T3 — Multi-Monitor Virtual Desktop and HiDPI Handling
 - **Single virtual desktop overlay window**: Chose a single `ShareLOverlay` window spanning the bounding virtual rectangle `(vd.x, vd.y, vd.width, vd.height)` of all `QGuiApplication.screens()` rather than separate per-screen windows, allowing seamless region selection across monitor boundaries.
 - **Native resolution preservation**: `ShareLOverlay` retains `self.native_image` / `self.native_pixmap` at full physical resolution, uses `KeepAspectRatio` for display, and maps logical selection rectangles back to physical pixels via `logical_rect_to_physical_crop()` in `share_l/screens.py`.
+
+## T4 — History File Editor Without Aspect Ratio Distortion
+- **Fit-to-screen without upscaling**: In `mode="edit"`, `compute_display_rect()` uses `allow_upscale=False` and `padding=80` so small images (e.g., `400x200`) display at crisp 1:1 centered on screen, while oversized images scale down with `KeepAspectRatio` leaving room for the toolbar.
+- **No re-applied capture effects on edit**: `render_native_crop()` skips `apply_image_effects()` in `edit` mode so editing an existing image preserves its exact pixel dimensions (`400x200` remains `400x200`).
+- **Safe default save**: Default save (`Enter` / `✔ Сохранить (_edit)`) creates a sibling file with `_edit` (or `_edit_N`) suffix; overwriting the original requires clicking `💾 Перезаписать`.
