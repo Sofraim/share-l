@@ -33,7 +33,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, QSize, QTimer, QObject, pyqtSignal
 from PyQt6.QtGui import QPixmap, QIcon, QAction, QMovie
 from . import __version__
-from .config import cfg, get_secure_temp_file
+from .config import cfg, get_secure_temp_file, get_secure_runtime_dir
 from .backends import (
     bind_kde_shortcuts,
     capture_screen_qt,
@@ -320,10 +320,56 @@ class ShareLDashboard(QMainWindow):
         cb_aud.setChecked(bool(cfg.get("record_audio")))
         cb_aud.toggled.connect(lambda v: cfg.set("record_audio", v))
         form.addRow("", cb_aud)
+        recovery = QPushButton("Скопировать исходник незавершённой записи…")
+        recovery.clicked.connect(self.recover_recording)
+        form.addRow("", recovery)
 
         layout.addWidget(grp)
         layout.addStretch(1)
         return page
+
+    def recover_recording(self):
+        from tempfile import TemporaryDirectory
+        from .pipeline import publish
+
+        folder = get_secure_runtime_dir()
+        source, _ = QFileDialog.getOpenFileName(
+            self, "Исходник записи", str(folder), "Записи (rec_*.mp4 rec_*.webm rec_*.aac)"
+        )
+        if not source:
+            return
+        src = Path(source)
+        if (
+            src.is_symlink()
+            or src.parent != folder
+            or not src.name.startswith("rec_")
+            or src.suffix not in (".mp4", ".webm", ".aac")
+        ):
+            QMessageBox.warning(self, "Share-L", "Выберите исходник из временной папки Share-L.")
+            return
+        dest = QFileDialog.getExistingDirectory(self, "Куда скопировать исходник?")
+        if not dest:
+            return
+
+        def recover(cancel):
+            with TemporaryDirectory(dir=dest) as staging:
+                tmp = Path(staging) / "copy"
+                with src.open("rb") as inp, tmp.open("xb") as out:
+                    os.fchmod(out.fileno(), 0o600)
+                    while chunk := inp.read(1024 * 1024):
+                        if cancel.is_set():
+                            return ""
+                        out.write(chunk)
+                return publish(tmp, Path(dest) / src.name)
+
+        try:
+            path = background("Копирование исходника…", recover)
+            if path:
+                QMessageBox.information(
+                    self, "Share-L", f"Исходник скопирован. Воспроизведение неполной записи не гарантируется.\n{path}"
+                )
+        except OSError as exc:
+            QMessageBox.warning(self, "Share-L", str(exc))
 
     def build_effects_page(self):
         page = QWidget()
