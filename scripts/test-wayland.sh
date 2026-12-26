@@ -28,18 +28,5 @@ for i in {1..80}; do
     sleep 0.1
 done
 if [[ -z "${WAYLAND_DISPLAY:-}" ]]; then cat "$HOME/log"; exit 1; fi
-python3 - <<'PY'
-from pathlib import Path
-from time import sleep
-from PyQt6.QtGui import QImage
-from share_l.backends import capture_screen_qt
-sleep(1)
-path=str(Path.home()/"test.png")
-assert capture_screen_qt(path,allow_portal=False)
-image=QImage(path)
-colors=[image.pixelColor(x,320).name() for x in (480,1440)]
-print("Wayland",image.width(),image.height(),colors)
-assert (image.width(),image.height())==(1920,640)
-assert set(colors)=={"#33aa55","#ad2266"}
-PY
+python3 -m scripts.wayland_smoke
 EOF

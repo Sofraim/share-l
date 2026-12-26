@@ -255,7 +255,7 @@ class RecordControlBar(QWidget):
 
         if "WAYLAND_DISPLAY" in env and shutil.which("wf-recorder"):
             tmp_mp4 = get_secure_temp_file("rec_wf_", "mp4")
-            cmd = ["wf-recorder", "-g", f"{x},{y} {w}x{h}", "-r", str(fps), "-f", tmp_mp4]
+            cmd = ["wf-recorder", "-D", "-g", f"{x},{y} {w}x{h}", "-r", str(fps), "-f", tmp_mp4]
             if cfg.get("record_audio") and self.fmt == "mp4":
                 cmd.append("-a")
             try:
@@ -334,7 +334,8 @@ class RecordControlBar(QWidget):
         self.close()
 
     def _finish(self, cancel):
-        terminate_process_safely(self.proc, sig=signal.SIGTERM, timeout_sec=6.0)
+        stop_signal = signal.SIGINT if getattr(self, "backend_type", None) == "wf" else signal.SIGTERM
+        terminate_process_safely(self.proc, sig=stop_signal, timeout_sec=6.0)
         terminate_process_safely(self.audio_proc, sig=signal.SIGINT, timeout_sec=4.0)
 
         time.sleep(0.3)
