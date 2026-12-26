@@ -49,7 +49,8 @@ def main():
     for flag, mode in (("--region", "region"), ("--video", "record_mp4"), ("--gif", "record_gif")):
         if flag in sys.argv:
             from PyQt6.QtWidgets import QApplication
-            from .overlay import ShareLOverlay
+            from .overlay import ShareLOverlay, _pins
+            from PyQt6.QtCore import Qt
 
             app = QApplication(sys.argv)
             tmp_file = get_secure_temp_file("raw_", "png")
@@ -60,6 +61,17 @@ def main():
                 ov = ShareLOverlay(tmp_file, mode=mode)
             finally:
                 Path(tmp_file).unlink(missing_ok=True)
+            app.setQuitOnLastWindowClosed(False)
+            ov.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+
+            def finish():
+                if not _pins:
+                    app.quit()
+                else:
+                    for pin in tuple(_pins):
+                        pin.destroyed.connect(finish)
+
+            ov.destroyed.connect(finish)
             ov.showFullScreen()
             ov.activateWindow()
             sys.exit(app.exec())
