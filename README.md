@@ -3,21 +3,62 @@
 Нативный инструмент для создания скриншотов, аннотаций, распознавания текста (OCR) и быстрой загрузки файлов под Linux (Wayland & X11), вдохновленный функционалом ShareX. Распространяется под лицензией **GNU GPL v3.0**.
 
 ## Возможности
-- **Захват на Wayland и X11 без черного экрана** и без лишних диалогов портала.
+- **Захват на Wayland и X11.** Доступность функций зависит от окружения рабочего стола и установленных инструментов.
 - **Пиксельная лупа (x8)** с сеткой координат и копированием HEX-цвета по клавише `C`.
 - **Редактор аннотаций на лету:** стрелки, рамки, заливка, круги, маркер, хайлайтер, пикселизация (блюр), шаги `1, 2, 3`, текст.
 - **Задачи после захвата:** автокопирование в буфер обмена (`wl-clipboard` / `xclip`), автосохранение по папкам, наложение тени (Drop Shadow), рамки и водяного знака, автозагрузка на хостинги (`0x0.st`, `x0.at`, `catbox.moe`).
 - **Встроенные утилиты:** закрепление области поверх окон (`Pin to Screen`), OCR (Tesseract RU+EN), сканер и генератор QR-кодов, экранная линейка и проверка хэш-сумм (MD5/SHA256).
 
-## Установка (Debian / Ubuntu)
-```bash
-sudo apt update && sudo apt install -y \
-  gnome-screenshot wl-clipboard xclip ffmpeg \
-  python3-pyqt6 python3-pil python3-zbar zbar-tools qrencode \
-  tesseract-ocr tesseract-ocr-rus tesseract-ocr-eng \
-  libnotify-bin curl xdotool
-pip3 install pynput --break-system-packages
+## Установка в Debian и Ubuntu
 
-git clone [https://github.com/sofraim/share-l.git](https://github.com/sofraim/share-l.git)
+Пользовательская установка использует системный Python и системные пакеты. Выберите подходящий инструмент захвата для своего окружения, например Spectacle, gnome-screenshot, grim или scrot.
+
+```bash
+sudo apt update
+sudo apt install git python3-pip python3-setuptools python3-wheel \
+  python3-pyqt6 python3-keyring python3-pynput qt6-wayland qt6-image-formats-plugins \
+  wl-clipboard xclip ffmpeg zbar-tools qrencode tesseract-ocr \
+  tesseract-ocr-rus tesseract-ocr-eng libnotify-bin curl xdotool
+git clone https://github.com/sofraim/share-l.git
 cd share-l
 ./install.sh
+~/.local/bin/share-l
+```
+
+Для записи через GNOME D-Bus требуется python3-gi, для совместимых композиторов Wayland можно установить wf-recorder. Для Telegram нужна системная связка ключей. Встроенные команды установки не включают службу автоматически.
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now share-l.service
+```
+
+Горячие клавиши назначаются на соответствующей вкладке. Это может заменить системные сочетания Print Screen. Если раньше использовался старый установщик, проверьте через `type -a share-l`, какой лаунчер запускается. После обновления перезапустите работающие экземпляры и службу.
+
+## Запуск
+
+| Аргумент | Действие |
+|---|---|
+| --region | Выделить область |
+| --fullscreen | Захватить весь экран |
+| --video | Записать область в MP4 |
+| --gif | Записать область в GIF |
+| --daemon | Открыть в фоне |
+
+На Wayland при ограничении окна одним монитором в нём отображается уменьшенная копия всего рабочего стола. Сохранение использует исходное разрешение. При выключенном сохранении обычный захват не добавляет файл в журнал. В редакторе сохранение копии и перезапись остаются явными командами.
+
+При сбое обработки записи скопируйте доступный исходник во вкладке настроек записи до завершения сеанса. Подробнее о временных данных, миграции истории и токене в [SECURITY.md](SECURITY.md).
+
+## Удаление пользовательской установки
+
+Завершите Share-L, затем выполните команды для файлов, созданных установщиком. Если автозапуск не включали, первую команду можно пропустить. Снимки, настройки, история и токен сохраняются.
+
+```bash
+systemctl --user disable --now share-l.service
+rm -f ~/.config/systemd/user/share-l.service ~/.local/bin/share-l ~/.local/share/applications/share-l.desktop
+rm -rf ~/.local/share/share-l
+systemctl --user daemon-reload
+```
+
+## Проверка из исходников
+
+В отдельном виртуальном окружении установите `python3 -m pip install -e '.[dev]'`. Запустите `python3 -m pytest -q` и `ruff check share_l tests`. Для тестов записи нужны ffmpeg и ffprobe.
