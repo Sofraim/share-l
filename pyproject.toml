@@ -12,6 +12,7 @@ requires-python = ">=3.9"
 dependencies = [
     "PyQt6>=6.4",
     "Pillow>=9.0",
+    "keyring>=23",
 ]
 
 [project.optional-dependencies]
@@ -37,3 +38,6 @@ target-version = "py39"
 [tool.ruff.lint]
 select = ["E", "F"]
 ignore = ["E501"]
+
+[tool.setuptools.packages.find]
+include = ["share_l*"]

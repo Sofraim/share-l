@@ -1,20 +1,46 @@
 #!/usr/bin/env bash
-set -e
-
-PROJ_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-sudo chown -R "$USER:$USER" "$PROJ_DIR"
-chmod -R u+rwX,go+rX "$PROJ_DIR"
-
-printf '#!/usr/bin/env bash\nexport PYTHONPATH="%s"\nexec python3 -m share_l.main "$@"\n' "$PROJ_DIR" | sudo tee /usr/local/bin/share-l > /dev/null
-sudo chmod 0755 /usr/local/bin/share-l
-
-mkdir -p "$HOME/.local/share/applications"
-printf '[Desktop Entry]\nName=Share-L\nComment=Screen capture, video/GIF recording and productivity tool for Linux\nExec=/usr/local/bin/share-l\nIcon=applets-screenshooter\nTerminal=false\nType=Application\nCategories=Utility;Graphics;\n' > "$HOME/.local/share/applications/share-l.desktop"
-chmod +x "$HOME/.local/share/applications/share-l.desktop"
-
-mkdir -p "$HOME/.config/systemd/user"
-printf '[Unit]\nDescription=Share-L Background Daemon (Hardened)\nAfter=graphical-session.target\n\n[Service]\nExecStart=/usr/local/bin/share-l --daemon\nRestart=on-failure\nNoNewPrivileges=yes\nPrivateTmp=yes\nProtectKernelTunables=yes\nProtectControlGroups=yes\nRestrictSUIDSGID=yes\n\n[Install]\nWantedBy=graphical-session.target\n' > "$HOME/.config/systemd/user/share-l.service"
-
-systemctl --user daemon-reload
-systemctl --user enable --now share-l.service
-echo "✅ Share-L  (Motion Engine & Hardened Service) установлен!"
+set -euo pipefail
+if (( EUID == 0 )); then
+  echo "Запускайте установку без sudo" >&2
+  exit 1
+fi
+cd "$(dirname "$0")"
+umask 077
+base="$HOME/.local/share/share-l"
+bin="$HOME/.local/bin/share-l"
+mkdir -p "$base" "$HOME/.local/bin" "$HOME/.local/share/applications" "$HOME/.config/systemd/user"
+release="$(mktemp -d "$base/release.XXXXXXXX")"
+python3 -m pip install --disable-pip-version-check --no-index --no-build-isolation --no-deps --target "$release" .
+cat > "$bin" <<'EOF'
+#!/usr/bin/env bash
+exec /usr/bin/python3 -I -c 'import sys; sys.path.insert(0,sys.argv.pop(1)); from share_l.main import main; main()' "$HOME/.local/share/share-l/current" "$@"
+EOF
+chmod 700 "$bin"
+ln -s "$release" "$release.next"
+mv -Tf "$release.next" "$base/current"
+cat > "$HOME/.local/share/applications/share-l.desktop" <<EOF
+[Desktop Entry]
+Name=Share-L
+Exec="$bin"
+Icon=applets-screenshooter
+Terminal=false
+Type=Application
+Categories=Utility;Graphics;
+EOF
+cat > "$HOME/.config/systemd/user/share-l.service" <<'EOF'
+[Unit]
+Description=Share-L
+After=graphical-session.target
+[Service]
+ExecStart="%h/.local/bin/share-l" --daemon
+Restart=on-failure
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+UMask=0077
+[Install]
+WantedBy=graphical-session.target
+EOF
+echo "Установлено в $bin. Для автозапуска выполните systemctl --user daemon-reload и systemctl --user enable --now share-l.service"
