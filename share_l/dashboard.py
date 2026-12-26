@@ -1,27 +1,58 @@
+import ast
+from pathlib import Path
+from .workers import background
 import logging
 import os
-import ast
-import glob
+import shutil
 import subprocess
+import time
 from PyQt6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QStackedWidget, QListWidget, QListWidgetItem, QLabel, QPushButton,
-    QCheckBox, QLineEdit, QFileDialog, QComboBox, QSpinBox, QGroupBox,
-    QFormLayout, QSystemTrayIcon, QMenu, QStyle, QSplitter
+    QApplication,
+    QMainWindow,
+    QWidget,
+    QVBoxLayout,
+    QHBoxLayout,
+    QStackedWidget,
+    QListWidget,
+    QListWidgetItem,
+    QLabel,
+    QPushButton,
+    QCheckBox,
+    QLineEdit,
+    QFileDialog,
+    QComboBox,
+    QSpinBox,
+    QGroupBox,
+    QMessageBox,
+    QFormLayout,
+    QSystemTrayIcon,
+    QMenu,
+    QStyle,
+    QSplitter,
 )
 from PyQt6.QtCore import Qt, QSize, QTimer, QObject, pyqtSignal
 from PyQt6.QtGui import QPixmap, QIcon, QAction, QMovie
 from . import __version__
 from .config import cfg, get_secure_temp_file
 from .backends import (
-    capture_full_screen, copy_image_to_clipboard, upload_file,
-    run_ocr, copy_text_to_clipboard, notify
+    bind_kde_shortcuts,
+    capture_screen_qt,
+    copy_image_to_clipboard,
+    upload_file,
+    run_ocr,
+    copy_text_to_clipboard,
+    notify,
+    detect_desktop_environment,
+    is_x11_session,
 )
 from .overlay import ShareLOverlay
 from .tools import QRDialog, HashDialog
 
+log = logging.getLogger("share_l.dashboard")
+
 try:
     from pynput import keyboard as pynput_kb
+
     HAS_PYNPUT = True
 except ImportError:
     HAS_PYNPUT = False
@@ -29,6 +60,7 @@ except ImportError:
 
 class HotkeyBridge(QObject):
     trigger_region = pyqtSignal()
+    trigger_fullscreen = pyqtSignal()
 
 
 class ShareLDashboard(QMainWindow):
@@ -39,10 +71,11 @@ class ShareLDashboard(QMainWindow):
         self.active_overlay = None
         self.force_quit = False
         self.current_movie = None
+        self._last_trigger_ts = 0.0
 
         QApplication.instance().setQuitOnLastWindowClosed(False)
 
-        self.setStyleSheet('''
+        self.setStyleSheet("""
             QMainWindow, QWidget {
                 background-color: #18191c; color: #e4e6eb;
                 font-family: "Cantarell", "Inter", sans-serif; font-size: 13px;
@@ -67,7 +100,7 @@ class ShareLDashboard(QMainWindow):
             QListWidget::item { padding: 8px; border-bottom: 1px solid #1e1f22; }
             QListWidget::item:selected { background-color: #0078d7; color: white; border-radius: 4px; }
             QCheckBox { spacing: 8px; padding: 4px; }
-        ''')
+        """)
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -86,10 +119,14 @@ class ShareLDashboard(QMainWindow):
         title_lbl.setStyleSheet("font-size: 20px; font-weight: bold; color: #00a8fc; padding: 6px 4px;")
         sb_layout.addWidget(title_lbl)
 
-        btn_quick_region = QPushButton("📸 Захват области (PrtSc)")
+        btn_quick_region = QPushButton("📸 Захват области (Print)")
         btn_quick_region.setStyleSheet("background-color: #0078d7; border-color: #0098ff; padding: 10px;")
         btn_quick_region.clicked.connect(lambda: self.trigger_capture("region", 0))
         sb_layout.addWidget(btn_quick_region)
+
+        btn_quick_full = QPushButton("🖥 Весь экран (Alt+Print)")
+        btn_quick_full.clicked.connect(lambda: self.trigger_capture("fullscreen", 0))
+        sb_layout.addWidget(btn_quick_full)
 
         btn_rec_mp4 = QPushButton("🎥 Запись видео (MP4)")
         btn_rec_mp4.setStyleSheet("background-color: #9e2a2b; border-color: #e05252;")
@@ -99,10 +136,6 @@ class ShareLDashboard(QMainWindow):
         btn_rec_gif = QPushButton("🎞 Запись анимации (GIF)")
         btn_rec_gif.clicked.connect(lambda: self.trigger_capture("record_gif", 0))
         sb_layout.addWidget(btn_rec_gif)
-
-        btn_quick_full = QPushButton("🖥 Весь экран")
-        btn_quick_full.clicked.connect(lambda: self.trigger_capture("fullscreen", 0))
-        sb_layout.addWidget(btn_quick_full)
 
         sb_layout.addSpacing(6)
 
@@ -115,7 +148,7 @@ class ShareLDashboard(QMainWindow):
             "✨ Эффекты (Тень / Рамка)",
             "⚙ Настройки и Хостинги",
             "🛠 Инструменты Share-L",
-            "⌨ Горячие клавиши"
+            "⌨ Горячие клавиши",
         ]
         for ni in nav_items:
             self.nav_list.addItem(ni)
@@ -142,7 +175,6 @@ class ShareLDashboard(QMainWindow):
         self.init_tray()
         self.load_history()
         self.init_global_hotkeys()
-        self.ensure_gnome_hotkey_registered()
 
     def closeEvent(self, event):
         if not self.force_quit:
@@ -223,7 +255,7 @@ class ShareLDashboard(QMainWindow):
             ("task_scan_qr", "Автоматически сканировать QR-коды на скриншоте"),
             ("task_upload", "Автоматически загружать файл на выбранный хостинг / Telegram"),
             ("task_copy_url", "Копировать прямую ссылку в буфер обмена после загрузки"),
-            ("task_show_notification", "Показывать системное всплывающее уведомление с превью")
+            ("task_show_notification", "Показывать системное всплывающее уведомление с превью"),
         ]
 
         for key, text in tasks:
@@ -237,15 +269,28 @@ class ShareLDashboard(QMainWindow):
         grp_sec = QGroupBox("Защита и Приватность (Security Hardening II)")
         vbox_sec = QVBoxLayout(grp_sec)
 
-        cb_exif = QCheckBox("Автоматически очищать EXIF, цветовые профили и метаданные из всех скриншотов")
+        cb_exif = QCheckBox("Очищать метаданные снимков PNG, JPEG и WebP")
         cb_exif.setChecked(bool(cfg.get("sec_strip_metadata")))
         cb_exif.toggled.connect(lambda v: cfg.set("sec_strip_metadata", v))
         vbox_sec.addWidget(cb_exif)
 
-        cb_ssrf = QCheckBox("Включить защиту от SSRF (блокировать отправку на локальные и приватные IP)")
-        cb_ssrf.setChecked(bool(cfg.get("sec_ssrf_protection")))
-        cb_ssrf.toggled.connect(lambda v: cfg.set("sec_ssrf_protection", v))
-        vbox_sec.addWidget(cb_ssrf)
+        for key, label in (
+            ("private_mode", "Приватный режим — без истории, уведомлений и автозагрузки"),
+            ("store_ocr", "Сохранять текст OCR в истории"),
+        ):
+            checkbox = QCheckBox(label)
+            checkbox.setChecked(cfg.get(key))
+            checkbox.toggled.connect(lambda checked, k=key: self.change_privacy(k, checked))
+            vbox_sec.addWidget(checkbox)
+        days = QSpinBox()
+        days.setRange(1, 3650)
+        days.setPrefix("Хранить историю (дней) — ")
+        days.setValue(cfg.get("history_days"))
+        days.valueChanged.connect(lambda value: self.change_privacy("history_days", value))
+        vbox_sec.addWidget(days)
+        clear = QPushButton("Очистить историю без удаления файлов")
+        clear.clicked.connect(self.clear_history)
+        vbox_sec.addWidget(clear)
 
         layout.addWidget(grp_sec)
         layout.addStretch(1)
@@ -350,7 +395,7 @@ class ShareLDashboard(QMainWindow):
 
         layout.addWidget(grp_paths)
 
-        grp_up = QGroupBox("Загрузчик и интеграция с Telegram (хранится с правами 0600)")
+        grp_up = QGroupBox("Загрузчик и интеграция с Telegram (токен в системной связке ключей)")
         form_up = QFormLayout(grp_up)
         up_combo = QComboBox()
         up_combo.addItems(["0x0.st", "x0.at", "catbox.moe", "telegram", "custom"])
@@ -361,7 +406,19 @@ class ShareLDashboard(QMainWindow):
         tg_tok = QLineEdit(cfg.get("tg_bot_token"))
         tg_tok.setEchoMode(QLineEdit.EchoMode.Password)
         tg_tok.setPlaceholderText("123456789:AAH...")
-        tg_tok.textChanged.connect(lambda v: cfg.set("tg_bot_token", v))
+
+        def save_token():
+            if tg_tok.isModified():
+                if not cfg.set("tg_bot_token", tg_tok.text().strip()):
+                    QMessageBox.warning(self, "Share-L", "Не удалось записать токен в системную связку ключей.")
+                else:
+                    tg_tok.setModified(False)
+
+        tg_tok.editingFinished.connect(save_token)
+        if cfg.pending_token:
+            form_up.addRow(
+                QLabel("Старый токен ещё в settings.json. Разблокируйте связку ключей и перезапустите приложение.")
+            )
         form_up.addRow("Telegram Bot Token:", tg_tok)
 
         tg_cid = QLineEdit(cfg.get("tg_chat_id"))
@@ -419,48 +476,56 @@ class ShareLDashboard(QMainWindow):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(20, 20, 20, 20)
 
-        grp = QGroupBox("Глобальные горячие клавиши (Безопасное добавление без удаления чужих биндов)")
+        grp = QGroupBox("Глобальные горячие клавиши (KDE Plasma 6 / GNOME)")
         vbox = QVBoxLayout(grp)
 
         info = QLabel(
-            "Активные системные сочетания клавиш:\n\n"
-            "• Print Screen — Захват области с лупой, редактором и кнопками записи MP4/GIF\n"
-            "• Shift + Print — Мгновенный выбор области для записи Видео (MP4)\n"
-            "• Alt + Print — Мгновенный выбор области для записи Анимации (GIF)\n"
+            "Сочетания после привязки:\n\n"
+            "• Print Screen — Мгновенное выделение области (без меню)\n"
+            "• Alt + Print — Мгновенный скриншот всего экрана (с учётом настроек)\n"
+            "• Shift + Print — Запись видео области (MP4)\n"
             "• Ctrl + Shift + Print — Открыть главное окно Share-L"
         )
         vbox.addWidget(info)
 
-        btn_bind = QPushButton("⚡ Обновить горячие клавиши Share-L (сохранив все существующие)")
+        btn_bind = QPushButton("⚡ Привязать горячие клавиши Share-L (KDE Plasma 6 / GNOME)")
         btn_bind.setStyleSheet("background-color: #238636; padding: 12px;")
-        btn_bind.clicked.connect(lambda: self.bind_gnome_hotkey(silent=False))
+        btn_bind.clicked.connect(lambda: self.bind_desktop_hotkeys(silent=False))
         vbox.addWidget(btn_bind)
 
         layout.addWidget(grp)
         layout.addStretch(1)
         return page
 
-    def ensure_gnome_hotkey_registered(self):
-        self.bind_gnome_hotkey(silent=True)
+    def bind_desktop_hotkeys(self, silent=False):
+        de = detect_desktop_environment()
+        if de == "kde":
+            _, msg = bind_kde_shortcuts()
+            if not silent:
+                notify("Share-L KDE", msg)
+        elif de == "gnome":
+            self.bind_gnome_hotkey(silent=silent)
+        elif not silent:
+            notify("Share-L", "Назначьте «share-l --region» на Print и «share-l --fullscreen» на Alt+Print.")
 
     def bind_gnome_hotkey(self, silent=False):
         try:
             subprocess.run(
                 ["gsettings", "set", "org.gnome.shell.keybindings", "show-screenshot-ui", "[]"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
             )
             schema = "org.gnome.settings-daemon.plugins.media-keys"
             base = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings"
+            bin_path = shutil.which("share-l") or "/usr/local/bin/share-l"
             bindings = [
-                (f"{base}/share-l-region/", "Share-L Region Capture", "/usr/local/bin/share-l --region", "Print"),
-                (f"{base}/share-l-video/", "Share-L Video Record", "/usr/local/bin/share-l --video", "<Shift>Print"),
-                (f"{base}/share-l-gif/", "Share-L GIF Record", "/usr/local/bin/share-l --gif", "<Alt>Print"),
-                (f"{base}/share-l-gui/", "Share-L Dashboard", "/usr/local/bin/share-l", "<Ctrl><Shift>Print"),
+                (f"{base}/share-l-region/", "Share-L Region Capture", f"{bin_path} --region", "Print"),
+                (f"{base}/share-l-fullscreen/", "Share-L Fullscreen", f"{bin_path} --fullscreen", "<Alt>Print"),
+                (f"{base}/share-l-video/", "Share-L Video Record", f"{bin_path} --video", "<Shift>Print"),
+                (f"{base}/share-l-gui/", "Share-L Dashboard", bin_path, "<Ctrl><Shift>Print"),
             ]
 
-            cur_raw = subprocess.check_output(
-                ["gsettings", "get", schema, "custom-keybindings"], text=True
-            ).strip()
+            cur_raw = subprocess.check_output(["gsettings", "get", schema, "custom-keybindings"], text=True).strip()
 
             if cur_raw.startswith("@as"):
                 cur_list = []
@@ -468,10 +533,8 @@ class ShareLDashboard(QMainWindow):
                 try:
                     cur_list = list(ast.literal_eval(cur_raw))
                 except (ValueError, SyntaxError) as exc:
-                    logging.getLogger("share_l.dashboard").warning("Failed to parse gsettings keybindings: %s", exc)
+                    log.warning("Failed to parse gsettings custom-keybindings: %s", exc)
                     cur_list = []
-
-            cur_list = [p for p in cur_list if "sharex" not in p]
 
             for path, _, _, _ in bindings:
                 if path not in cur_list:
@@ -479,7 +542,8 @@ class ShareLDashboard(QMainWindow):
 
             subprocess.run(
                 ["gsettings", "set", schema, "custom-keybindings", str(cur_list)],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
             )
 
             for path, name, cmd, key in bindings:
@@ -489,30 +553,41 @@ class ShareLDashboard(QMainWindow):
                 subprocess.run(["gsettings", "set", s, "binding", key])
 
             if not silent:
-                notify("Share-L", "Горячие клавиши для скриншотов и записи MP4/GIF обновлены!")
-        except (subprocess.SubprocessError, OSError) as e:
-            logging.getLogger("share_l.dashboard").warning("Hotkey registration error: %s", e)
+                notify("Share-L", "Горячие клавиши Print и Alt+Print обновлены!")
+        except (subprocess.SubprocessError, OSError) as exc:
+            log.warning("Failed to bind GNOME hotkeys: %s", exc)
             if not silent:
-                notify("Share-L", f"Ошибка привязки: {e}")
+                notify("Share-L", f"Ошибка привязки: {exc}")
 
     def init_global_hotkeys(self):
         self.hk_bridge = HotkeyBridge(self)
         self.hk_bridge.trigger_region.connect(lambda: self.trigger_capture("region", 0))
-        if not HAS_PYNPUT:
+        self.hk_bridge.trigger_fullscreen.connect(lambda: self.trigger_capture("fullscreen", 0))
+        # On KDE Plasma 6, kglobalaccel handles Print / Alt+Print natively without double-triggers
+        if not HAS_PYNPUT or not is_x11_session() or detect_desktop_environment() == "kde":
             return
         try:
-            def on_press(key):
-                try:
-                    if key == pynput_kb.Key.print_screen:
-                        self.hk_bridge.trigger_region.emit()
-                except OSError as exc:
-                    logging.getLogger("share_l.dashboard").debug("Cleanup or listener error: %s", exc)
+            pressed = set()
 
-            self.kb_listener = pynput_kb.Listener(on_press=on_press)
+            def on_press(key):
+                pressed.add(key)
+                if key == pynput_kb.Key.print_screen:
+                    alt_down = (
+                        pynput_kb.Key.alt in pressed or pynput_kb.Key.alt_l in pressed or pynput_kb.Key.alt_r in pressed
+                    )
+                    if alt_down:
+                        self.hk_bridge.trigger_fullscreen.emit()
+                    else:
+                        self.hk_bridge.trigger_region.emit()
+
+            def on_release(key):
+                pressed.discard(key)
+
+            self.kb_listener = pynput_kb.Listener(on_press=on_press, on_release=on_release)
             self.kb_listener.daemon = True
             self.kb_listener.start()
         except (OSError, RuntimeError) as exc:
-            logging.getLogger("share_l.dashboard").warning("Failed to start pynput listener: %s", exc)
+            log.warning("Failed to initialize pynput listener: %s", exc)
 
     def init_tray(self):
         self.tray = QSystemTrayIcon(self)
@@ -523,18 +598,18 @@ class ShareLDashboard(QMainWindow):
         menu = QMenu()
         act_reg = QAction("📸 Захват области (Print)", self)
         act_reg.triggered.connect(lambda: self.trigger_capture("region", 0))
+        act_full = QAction("🖥 Весь экран (Alt+Print)", self)
+        act_full.triggered.connect(lambda: self.trigger_capture("fullscreen", 0))
         act_vid = QAction("🎥 Запись видео MP4 (Shift+Print)", self)
         act_vid.triggered.connect(lambda: self.trigger_capture("record_mp4", 0))
-        act_gif = QAction("🎞 Запись анимации GIF (Alt+Print)", self)
+        act_gif = QAction("🎞 Запись анимации GIF", self)
         act_gif.triggered.connect(lambda: self.trigger_capture("record_gif", 0))
-        act_full = QAction("🖥 Весь экран", self)
-        act_full.triggered.connect(lambda: self.trigger_capture("fullscreen", 0))
         act_show = QAction("⚡ Открыть окно Share-L", self)
         act_show.triggered.connect(self.show_window)
         act_quit = QAction("❌ Полный выход", self)
         act_quit.triggered.connect(self.quit_app)
 
-        for a in (act_reg, act_vid, act_gif, act_full):
+        for a in (act_reg, act_full, act_vid, act_gif):
             menu.addAction(a)
         menu.addSeparator()
         menu.addAction(act_show)
@@ -569,37 +644,36 @@ class ShareLDashboard(QMainWindow):
         subprocess.Popen(["xdg-open", d])
 
     def trigger_capture(self, mode="region", delay=0):
-        if self.active_overlay and self.active_overlay.isVisible():
+        now = time.monotonic()
+        if now - self._last_trigger_ts < 0.8:
             return
+        if QApplication.activeModalWidget():
+            return
+        if self.active_overlay and (
+            self.active_overlay.isVisible() or getattr(self.active_overlay, "recording", False)
+        ):
+            return
+        self._last_trigger_ts = now
         was_visible = self.isVisible()
         self.hide()
         QTimer.singleShot(250 + delay * 1000, lambda: self._do_capture(mode, was_visible))
 
     def _do_capture(self, mode, restore_window=False):
         tmp_file = get_secure_temp_file("raw_", "png")
-        if not capture_full_screen(tmp_file):
-            notify("Share-L Ошибка", "Не удалось получить снимок экрана.")
-            if restore_window:
-                self.show_window()
-            return
-
-        if mode == "fullscreen":
-            ov = ShareLOverlay(tmp_file)
-            ov.selection = ov.rect()
-            ov.capture_completed.connect(lambda fp: self.on_capture_done(fp, restore_window))
-            ov.execute_after_capture_tasks()
-            if os.path.exists(tmp_file):
-                try:
-                    os.remove(tmp_file)
-                except OSError as exc:
-                    logging.getLogger("share_l.dashboard").debug("Cleanup or listener error: %s", exc)
-            return
-
-        self.active_overlay = ShareLOverlay(tmp_file, mode=mode)
+        try:
+            if not capture_screen_qt(tmp_file):
+                notify("Share-L Ошибка", "Не удалось получить снимок экрана.")
+                if restore_window:
+                    self.show_window()
+                return
+            self.active_overlay = ShareLOverlay(tmp_file, mode="region" if mode == "fullscreen" else mode)
+        finally:
+            Path(tmp_file).unlink(missing_ok=True)
         self.active_overlay.capture_completed.connect(lambda fp: self.on_capture_done(fp, restore_window))
-        self.active_overlay.destroyed.connect(
-            lambda: os.remove(tmp_file) if os.path.exists(tmp_file) else None
-        )
+        if mode == "fullscreen":
+            self.active_overlay.selection = self.active_overlay.display_rect
+            self.active_overlay.execute_after_capture_tasks()
+            return
         self.active_overlay.showFullScreen()
         self.active_overlay.activateWindow()
 
@@ -608,15 +682,28 @@ class ShareLDashboard(QMainWindow):
         if restore_window:
             self.show_window()
 
+    def change_privacy(self, key, value):
+        if not cfg.set(key, value):
+            QMessageBox.warning(self, "Share-L", "Не удалось сохранить настройку")
+        self.load_history()
+
+    def clear_history(self):
+        if (
+            QMessageBox.question(self, "Share-L", "Очистить журнал? Файлы останутся на месте.")
+            == QMessageBox.StandardButton.Yes
+        ):
+            if not cfg.load_history(clear=True):
+                QMessageBox.warning(self, "Share-L", "Не удалось очистить историю")
+            self.load_history()
+
     def load_history(self):
         self.list_widget.clear()
-        save_dir = cfg.get("save_dir")
-        pattern = os.path.join(save_dir, "**", "*.*")
-        files = [
-            f for f in glob.glob(pattern, recursive=True)
-            if f.lower().endswith((".png", ".jpg", ".webp", ".mp4", ".gif"))
-        ]
-        files.sort(key=os.path.getmtime, reverse=True)
+        self.preview_lbl.clear()
+        self.file_info_lbl.clear()
+        cfg.load_history()
+        if cfg.get("private_mode"):
+            return
+        files = [row["filepath"] for row in cfg.history if os.path.isfile(row["filepath"])]
         vid_icon = self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay)
         for fp in files[:100]:
             icon = vid_icon if fp.lower().endswith(".mp4") else QIcon(fp)
@@ -642,7 +729,9 @@ class ShareLDashboard(QMainWindow):
         sz_kb = os.path.getsize(fp) // 1024
         if fp.lower().endswith(".mp4"):
             self.preview_lbl.setPixmap(QPixmap())
-            self.preview_lbl.setText(f"🎥 Видеофайл MP4: {os.path.basename(fp)}\n\nНажмите «▶ Открыть файл» для воспроизведения")
+            self.preview_lbl.setText(
+                f"🎥 Видеофайл MP4: {os.path.basename(fp)}\n\nНажмите «▶ Открыть файл» для воспроизведения"
+            )
             self.file_info_lbl.setText(f"Видео: {fp}  |  {sz_kb} КБ")
         elif fp.lower().endswith(".gif"):
             self.current_movie = QMovie(fp)
@@ -651,9 +740,9 @@ class ShareLDashboard(QMainWindow):
             self.file_info_lbl.setText(f"Анимация GIF: {fp}  |  {sz_kb} КБ")
         else:
             pix = QPixmap(fp)
-            self.preview_lbl.setPixmap(pix.scaled(
-                540, 450, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
-            ))
+            self.preview_lbl.setPixmap(
+                pix.scaled(540, 450, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            )
             self.file_info_lbl.setText(f"Файл: {fp}  |  {pix.width()}×{pix.height()} px  |  {sz_kb} КБ")
 
     def open_selected_file(self):
@@ -671,7 +760,9 @@ class ShareLDashboard(QMainWindow):
         menu.addAction("🔍 Распознать текст (OCR)", self.ocr_current)
         menu.addAction("☁ Загрузить и скопировать ссылку", self.upload_current)
         menu.addSeparator()
-        menu.addAction("📂 Показать в проводнике", lambda: subprocess.Popen(["xdg-open", os.path.dirname(self.current_file())]))
+        menu.addAction(
+            "📂 Показать в проводнике", lambda: subprocess.Popen(["xdg-open", os.path.dirname(self.current_file())])
+        )
         menu.addAction("🗑 Удалить файл", self.delete_current)
         menu.exec(self.list_widget.mapToGlobal(pos))
 
@@ -687,30 +778,34 @@ class ShareLDashboard(QMainWindow):
         fp = self.current_file()
         if not fp:
             return
-        if fp.lower().endswith((".png", ".jpg", ".webp")):
+        ok = (
             copy_image_to_clipboard(fp)
-            notify("Share-L", "Изображение скопировано в буфер обмена!", fp)
-        else:
-            copy_text_to_clipboard(fp)
-            notify("Share-L", "Путь к видеофайлу скопирован в буфер обмена!")
+            if fp.lower().endswith((".png", ".jpg", ".jpeg", ".webp"))
+            else copy_text_to_clipboard(fp)
+        )
+        notify("Share-L", "Скопировано" if ok else "Ошибка копирования")
 
     def ocr_current(self):
         fp = self.current_file()
-        if fp and fp.lower().endswith((".png", ".jpg", ".webp")):
-            txt = run_ocr(fp)
+        if fp and fp.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+            txt = background("Распознавание текста…", lambda cancel: run_ocr(fp) if not cancel.is_set() else "")
             if txt:
-                copy_text_to_clipboard(txt)
-                notify("Share-L OCR", f"Скопирован текст:\n{txt[:120]}", fp)
+                ok = copy_text_to_clipboard(txt)
+                notify("Share-L OCR", "Текст скопирован" if ok else "Ошибка копирования")
             else:
-                notify("Share-L OCR", "Текст не найден", fp)
+                notify("Share-L OCR", "Текст не найден")
 
     def upload_current(self):
         fp = self.current_file()
         if fp:
-            url = upload_file(fp, cfg.get("uploader"))
+            url = background(
+                "Загрузка…", lambda cancel: upload_file(fp, cfg.get("uploader")) if not cancel.is_set() else ""
+            )
             if url:
-                copy_text_to_clipboard(url)
-                notify("Share-L Upload", f"Ссылка скопирована:\n{url}", fp)
+                ok = copy_text_to_clipboard(url)
+                notify("Share-L", "Ссылка скопирована" if ok else "Ошибка копирования ссылки")
+            else:
+                notify("Share-L", "Загрузка не удалась")
 
     def delete_current(self):
         fp = self.current_file()
