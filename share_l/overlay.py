@@ -90,34 +90,7 @@ class ShareLOverlay(QWidget):
             self.native_image.fill(Qt.GlobalColor.black)
         self.native_pixmap = QPixmap.fromImage(self.native_image)
 
-        dx, dy, dw, dh = compute_display_rect(
-            (self.vd.width, self.vd.height),
-            (self.native_pixmap.width(), self.native_pixmap.height()),
-            allow_upscale=not self.is_edit_mode,
-            padding=80 if self.is_edit_mode else 0,
-        )
-        self._display_rect_tuple = (dx, dy, dw, dh)
-        self.display_rect = QRect(dx, dy, dw, dh)
-
-        # Build logical display canvas with KeepAspectRatio
-        self.bg_pixmap = QPixmap(self.vd.width, self.vd.height)
-        self.bg_pixmap.fill(QColor(18, 19, 22) if self.is_edit_mode else Qt.GlobalColor.black)
-        scaled_for_view = self.native_pixmap.scaled(
-            dw,
-            dh,
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        bp = QPainter(self.bg_pixmap)
-        bp.drawPixmap(dx, dy, scaled_for_view)
-        bp.end()
-        self.bg_image = self.bg_pixmap.toImage()
-
-        # Pre-render dimmed backdrop once so dragging is 60+ FPS with zero allocations
-        self.dim_pixmap = QPixmap(self.bg_pixmap)
-        dp = QPainter(self.dim_pixmap)
-        dp.fillRect(self.dim_pixmap.rect(), QColor(0, 0, 0, 140 if self.is_edit_mode else 115))
-        dp.end()
+        self._fit_canvas(self.vd.width, self.vd.height)
 
         if self.is_edit_mode or not cfg.get("smart_window_snap"):
             self.window_rects = []
@@ -142,6 +115,55 @@ class ShareLOverlay(QWidget):
         self.init_toolbar()
         if self.is_edit_mode:
             self.position_toolbar()
+
+    def _fit_canvas(self, width, height):
+        dx, dy, dw, dh = compute_display_rect(
+            (width, height),
+            (self.native_pixmap.width(), self.native_pixmap.height()),
+            allow_upscale=not self.is_edit_mode,
+            padding=80 if self.is_edit_mode else 0,
+        )
+        self._display_rect_tuple = (dx, dy, dw, dh)
+        self.display_rect = QRect(dx, dy, dw, dh)
+
+        # Build logical display canvas with KeepAspectRatio
+        self.bg_pixmap = QPixmap(width, height)
+        self.bg_pixmap.fill(QColor(18, 19, 22) if self.is_edit_mode else Qt.GlobalColor.black)
+        scaled_for_view = self.native_pixmap.scaled(
+            dw,
+            dh,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        bp = QPainter(self.bg_pixmap)
+        bp.drawPixmap(dx, dy, scaled_for_view)
+        bp.end()
+        self.bg_image = self.bg_pixmap.toImage()
+
+        # Pre-render dimmed backdrop once so dragging is 60+ FPS with zero allocations
+        self.dim_pixmap = QPixmap(self.bg_pixmap)
+        dp = QPainter(self.dim_pixmap)
+        dp.fillRect(self.dim_pixmap.rect(), QColor(0, 0, 0, 140 if self.is_edit_mode else 115))
+        dp.end()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # Wayland may assign fullscreen to just one output. Keep the entire
+        # captured desktop reachable and preserve original pixel coordinates.
+        if (
+            hasattr(self, "toolbar")
+            and event.size() != self.bg_pixmap.size()
+            and not self.annotations
+            and not self.selecting
+            and not self.drawing
+        ):
+            was_full = self.selection == self.display_rect
+            if self.selection.isNull() or was_full:
+                self._fit_canvas(event.size().width(), event.size().height())
+                self.window_rects = []
+                if was_full:
+                    self.selection = QRect(self.display_rect)
+                    self.position_toolbar()
 
     def showFullScreen(self):
         # X11 fullscreen requests are constrained to one output by the window manager.
@@ -254,7 +276,13 @@ class ShareLOverlay(QWidget):
             QMessageBox.warning(self, "Share-L", "Для записи включите сохранение или загрузку.")
             return
         target = self.selection if not self.selection.isNull() and self.selection.width() >= 16 else self.display_rect
-        global_rect = QRect(target.x() + self.vd.x, target.y() + self.vd.y, target.width(), target.height())
+        x, y, w, h = logical_rect_to_physical_crop(
+            (target.x(), target.y(), target.width(), target.height()),
+            (self.width(), self.height()),
+            (self.vd.width, self.vd.height),
+            display_rect=self._display_rect_tuple,
+        )
+        global_rect = QRect(x + self.vd.x, y + self.vd.y, w, h)
         self.hide()
         self.recording = True
         self.rec_bar = RecordControlBar(global_rect, fmt=fmt, virtual_desktop=self.vd)

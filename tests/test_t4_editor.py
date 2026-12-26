@@ -84,3 +84,19 @@ def test_edit_large_image_fits_keep_aspect_ratio_and_preserves_native_size(tmp_p
     _, edit_path = ov.get_cropped_pixmap_and_save(overwrite=False)
     out = QImage(edit_path)
     assert (out.width(), out.height()) == (3000, 1500)
+
+
+def test_one_output_window_preserves_full_desktop(tmp_path, qtbot):
+    src = tmp_path / "two-screens.png"
+    image = QImage(1920, 640, QImage.Format.Format_RGB32)
+    image.fill(QColor("blue"))
+    assert image.save(str(src))
+    vd = compute_virtual_desktop([ScreenInfo(0, 0, 960, 640), ScreenInfo(960, 0, 960, 640)])
+    ov = ShareLOverlay(str(src), virtual_desktop=vd)
+    qtbot.addWidget(ov)
+    ov.resize(960, 640)
+    ov.show()
+    assert ov.rect().contains(ov.display_rect)
+    assert ov.render_native_crop().size() == image.size()
+    ov.selection = QRect(480, 160, 480, 320)
+    assert ov.render_native_crop().width() == 960
