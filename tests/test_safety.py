@@ -171,7 +171,13 @@ def test_recording(shot, tmp_path, fmt, valid, monkeypatch):
     else:
         src.write_bytes(b"invalid" * 100)
     bar = SimpleNamespace(
-        proc=None, audio_proc=None, fmt=fmt, raw_video_path=str(src), raw_audio_path="", cleanup_temp=src.unlink
+        initial_options=cfg.snapshot(),
+        proc=None,
+        audio_proc=None,
+        fmt=fmt,
+        raw_video_path=str(src),
+        raw_audio_path="",
+        cleanup_temp=src.unlink,
     )
     if valid:
         path = recorder.RecordControlBar._finish(bar, Event())
@@ -211,3 +217,33 @@ def test_upload_uses_selected_format(shot, save, monkeypatch):
     assert ok and sent[0].startswith(b"\xff\xd8")
     if save:
         assert sent[0] == Path(path).read_bytes()
+
+
+def test_revoke_recording_output_during_validation(tmp_path, monkeypatch, shot):
+    cfg.set("save_dir", str(tmp_path / "shots"))
+    cfg.set("task_upload", True)
+    other = config.ConfigManager()
+    src = tmp_path / "recording.mp4"
+    src.write_bytes(b"video" * 100)
+    bar = SimpleNamespace(
+        initial_options=cfg.snapshot(),
+        proc=None,
+        audio_proc=None,
+        fmt="mp4",
+        raw_video_path=str(src),
+        raw_audio_path="",
+        cleanup_temp=src.unlink,
+    )
+
+    def probe(*args, **kwargs):
+        assert other.set("task_save_file", False)
+        assert other.set("task_upload", False)
+        return SimpleNamespace(stdout=b"video", stderr=b"")
+
+    monkeypatch.setattr(recorder, "run_process", probe)
+    monkeypatch.setattr(recorder, "upload_file", lambda *a: pytest.fail("revoked upload"))
+    with pytest.raises(OSError, match="No destination"):
+        recorder.RecordControlBar._finish(bar, Event())
+    assert src.exists()
+    assert not list((tmp_path / "shots").rglob("*.mp4"))
+    assert not cfg.history

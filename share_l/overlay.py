@@ -270,6 +270,7 @@ class ShareLOverlay(QWidget):
         self.toolbar.hide()
 
     def start_region_recording(self, fmt: str):
+        cfg.snapshot()
         if not (cfg.get("task_save_file") or (cfg.get("task_upload") and not cfg.get("private_mode"))):
             from PyQt6.QtWidgets import QMessageBox
 

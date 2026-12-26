@@ -129,6 +129,7 @@ class RecordControlBar(QWidget):
         self.vd = virtual_desktop or get_virtual_desktop()
         self.capture_rect = rect
         self.fmt = fmt.lower()
+        self.initial_options = cfg.snapshot()
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
         self.setStyleSheet(
             """
@@ -339,7 +340,9 @@ class RecordControlBar(QWidget):
         time.sleep(0.3)
         if not self.raw_video_path or os.path.getsize(self.raw_video_path) < 200 or cancel.is_set():
             raise OSError("Missing or incomplete recording")
-        save = cfg.get("task_save_file")
+        latest = cfg.snapshot()
+        initial = self.initial_options
+        save = initial["task_save_file"] and latest["task_save_file"]
         target = output_path(self.fmt) if save else None
         with TemporaryDirectory(dir=target.parent if save else get_secure_runtime_dir()) as folder:
             final_path = str(Path(folder) / f"recording.{self.fmt}")
@@ -432,9 +435,10 @@ class RecordControlBar(QWidget):
             if probe.stdout.strip() != b"video" or probe.stderr or cancel.is_set():
                 raise OSError("Video validation failed")
             os.chmod(final_path, 0o600)
+            save = save and cfg.snapshot()["task_save_file"]
             result = publish(final_path, target) if save else ""
             url = ""
-            if cfg.get("task_upload") and not cfg.get("private_mode"):
+            if cfg.upload_still_allowed(initial):
                 url = upload_file(final_path, cfg.get("uploader"))
                 if not url:
                     if not save:
