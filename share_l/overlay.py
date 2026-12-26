@@ -143,6 +143,17 @@ class ShareLOverlay(QWidget):
         if self.is_edit_mode:
             self.position_toolbar()
 
+    def showFullScreen(self):
+        # X11 fullscreen requests are constrained to one output by the window manager.
+        from PyQt6.QtGui import QGuiApplication
+
+        if len(self.vd.screens) > 1 and QGuiApplication.platformName() == "xcb":
+            self.setWindowFlag(Qt.WindowType.X11BypassWindowManagerHint, True)
+            self.setGeometry(self.vd.x, self.vd.y, self.vd.width, self.vd.height)
+            self.show()
+        else:
+            super().showFullScreen()
+
     def showEvent(self, event):
         super().showEvent(event)
         self.raise_()
