@@ -23,12 +23,15 @@ jobs:
 
       - name: Build all packages
         run: |
+          version=$(python3 -c 'from share_l import __version__; print(__version__)')
+          test "$GITHUB_REF_NAME" = "v${version/rc/-rc}"
           chmod +x build-all.sh
           ./build-all.sh
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@c062e08bd532815e2082a85e87e3ef29c3e6d191 # v2.0.8
         with:
+          prerelease: ${{ contains(github.ref_name, '-rc') }}
           files: |
             dist/*.deb
             dist/*.rpm

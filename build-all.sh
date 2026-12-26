@@ -2,12 +2,15 @@
 set -eo pipefail
 
 VERSION="$(python3 -c 'from share_l import __version__; print(__version__)')"
-WORK_DIR="$(pwd)/build_multi"
+NATIVE_VERSION="${VERSION/rc/~rc}"
+TAG_VERSION="${VERSION/rc/-rc}"
+WORK_DIR="$(mktemp -d)"
+trap 'rm -rf -- "$WORK_DIR"' EXIT
 STAGE_DIR="$WORK_DIR/stage"
 DIST_DIR="$(pwd)/dist"
 
 echo "🚀 Старт мульти-сборки Share-L v${VERSION} (DEB + RPM + Arch Pacman)..."
-rm -rf "$WORK_DIR" "$DIST_DIR"
+
 mkdir -p "$STAGE_DIR/usr/share/share-l"
 mkdir -p "$STAGE_DIR/usr/bin"
 mkdir -p "$STAGE_DIR/usr/share/applications"
@@ -50,7 +53,7 @@ cp -r "$STAGE_DIR/usr" "$DEB_DIR/"
 
 cat << EOF > "$DEB_DIR/DEBIAN/control"
 Package: share-l
-Version: ${VERSION}
+Version: ${NATIVE_VERSION}
 Section: utils
 Priority: optional
 Architecture: all
@@ -61,7 +64,7 @@ Description: Native screen capture, OCR and productivity tool for Linux (Wayland
  with Wayland and X11 support, annotation tools, and secure RAM buffers.
 EOF
 
-dpkg-deb --root-owner-group --build "$DEB_DIR" "$DIST_DIR/share-l_${VERSION}_all.deb"
+dpkg-deb --root-owner-group --build "$DEB_DIR" "$DIST_DIR/share-l_${NATIVE_VERSION}_all.deb"
 
 # ==========================================
 # 3. Сборка .RPM (Fedora / RHEL / RedOS)
@@ -72,7 +75,7 @@ mkdir -p "$RPM_TOP"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
 
 cat << EOF > "$RPM_TOP/SPECS/share-l.spec"
 Name:           share-l
-Version:        ${VERSION}
+Version:        ${NATIVE_VERSION}
 Release:        1
 Summary:        Native screen capture, OCR and productivity tool for Linux (Wayland & X11)
 License:        GPL-3.0-or-later
@@ -96,7 +99,7 @@ EOF
 
 mkdir -p "$RPM_TOP/tmp" "$RPM_TOP/db"
 rpmbuild --define "_tmppath $RPM_TOP/tmp" --define "_dbpath $RPM_TOP/db" --define "_topdir $RPM_TOP" -bb "$RPM_TOP/SPECS/share-l.spec"
-cp "$RPM_TOP/RPMS/noarch/"*.rpm "$DIST_DIR/share-l-${VERSION}-1.noarch.rpm"
+cp "$RPM_TOP/RPMS/noarch/"*.rpm "$DIST_DIR/share-l-${NATIVE_VERSION}-1.noarch.rpm"
 
 # ==========================================
 # 4. Сборка .pkg.tar.zst (Arch Linux / Manjaro)
@@ -163,7 +166,7 @@ depends=(
   'zbar' 'tesseract' 'tesseract-data-rus' 'tesseract-data-eng'
   'wl-clipboard' 'xclip' 'xdotool' 'curl' 'ffmpeg' 'qrencode' 'libnotify'
 )
-source=("git+\${url}.git#tag=v\${pkgver}")
+source=("git+\${url}.git#tag=v${TAG_VERSION}")
 sha256sums=('SKIP')
 
 package() {
@@ -178,7 +181,6 @@ package() {
 }
 EOF
 
-rm -rf "$WORK_DIR"
 echo ""
 echo "✅ Все пакеты успешно собраны в папку dist/:"
 ls -lh "$DIST_DIR"

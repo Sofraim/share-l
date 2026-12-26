@@ -5,7 +5,7 @@ import share_l
 
 
 def test_version_format():
-    assert re.match(r"^\d+\.\d+\.\d+$", share_l.__version__)
+    assert re.match(r"^\d+\.\d+\.\d+(?:rc[1-9]\d*)?$", share_l.__version__)
 
 
 def test_single_version_source():

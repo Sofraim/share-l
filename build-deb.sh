@@ -2,10 +2,11 @@
 set -e
 
 VERSION="$(python3 -c 'from share_l import __version__; print(__version__)')"
-BUILD_DIR="build_deb"
+VERSION="${VERSION/rc/~rc}"
+BUILD_DIR="$(mktemp -d)"
+trap 'rm -rf -- "$BUILD_DIR"' EXIT
 
 echo "📦 Сборка .deb пакета для Share-L..."
-rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR/usr/share/share-l"
 mkdir -p "$BUILD_DIR/usr/bin"
 mkdir -p "$BUILD_DIR/usr/share/applications"
@@ -43,6 +44,5 @@ chmod 755 "$BUILD_DIR/DEBIAN/postinst" 2>/dev/null || true
 
 # Собираем пакет
 dpkg-deb --root-owner-group --build "$BUILD_DIR" "share-l_${VERSION}_all.deb"
-rm -rf "$BUILD_DIR"
 echo "✅ Готово! Пакет создан: share-l_${VERSION}_all.deb"
 echo "Установка: sudo apt install ./share-l_${VERSION}_all.deb"
