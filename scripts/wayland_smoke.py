@@ -25,6 +25,10 @@ def main():
     assert (image.width(), image.height()) == (1920, 640)
     assert set(colors) == {"#33aa55", "#ad2266"}
     cfg.data.update(save_dir=str(Path.home() / "results"), task_show_notification=False)
+    audio = os.environ.get("SHARE_L_AUDIO") == "1"
+    if audio:
+        assert os.environ.get("PULSE_SERVER") == f"unix:{Path.home()}/test-pulse"
+        cfg.data["record_audio"] = True
     for offset, expected in [(32, "#33aa55"), (992, "#ad2266")]:
         bar = SimpleNamespace(
             initial_options=cfg.snapshot(),
@@ -36,16 +40,18 @@ def main():
             ui_timer=SimpleNamespace(start=lambda interval: None),
             cleanup_temp=lambda: None,
         )
+        bar.start_optional_audio = lambda env: RecordControlBar.start_optional_audio(bar, env)
         RecordControlBar.start_backend(bar)
         try:
             assert bar.backend_type == "wf"
-            sleep(1.5)
+            sleep(5 if audio else 1.5)
             assert bar.proc.poll() is None, bar.proc.returncode
             result = RecordControlBar._finish(bar, Event())
         finally:
-            if bar.proc.poll() is None:
-                bar.proc.kill()
-                bar.proc.wait()
+            for proc in (bar.proc, bar.audio_proc):
+                if proc is not None and proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
         frames = subprocess.check_output(
             [
                 "ffprobe",
@@ -62,6 +68,36 @@ def main():
             timeout=5,
         )
         assert int(frames) > 10
+        if audio:
+            from array import array
+
+            pcm = subprocess.check_output(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-i",
+                    result,
+                    "-map",
+                    "0:a:0",
+                    "-f",
+                    "s16le",
+                    "-ar",
+                    "16000",
+                    "-ac",
+                    "1",
+                    "-",
+                ],
+                timeout=5,
+            )
+            samples = array("h", pcm)
+            video_duration = int(frames) / cfg.get("video_fps")
+            assert video_duration > 4.4
+            assert abs(len(samples) / 16000 - video_duration) < 0.12
+            crossings = sum(a <= 0 < b for a, b in zip(samples, samples[1:]))
+            frequency = crossings * 16000 / len(samples)
+            print(f"Audio {len(samples) / 16000:.2f}s {frequency:.0f} Hz")
+            assert 900 < frequency < 1070 and max(samples) > 1000
         frame = str(Path.home() / f"frame-{offset}.png")
         subprocess.run(["ffmpeg", "-loglevel", "error", "-i", result, "-frames:v", "1", frame], check=True, timeout=5)
         decoded = QImage(frame)
