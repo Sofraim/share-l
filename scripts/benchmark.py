@@ -40,11 +40,8 @@ def measure(width):
 if __name__ == "__main__":
     if len(sys.argv) == 1:
         for width in (1920, 3840):
-            with tempfile.TemporaryDirectory() as home:
-                subprocess.run(
-                    [sys.executable, "-m", "scripts.benchmark", str(width)],
-                    check=True,
-                    env=dict(os.environ, HOME=home, XDG_RUNTIME_DIR=home),
-                )
+            subprocess.run([sys.executable, "-m", "scripts.benchmark", str(width)], check=True)
     else:
-        measure(int(sys.argv[1]))
+        with tempfile.TemporaryDirectory() as home:
+            os.environ.update(HOME=home, XDG_RUNTIME_DIR=home)
+            measure(int(sys.argv[1]))
