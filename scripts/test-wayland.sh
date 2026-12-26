@@ -14,7 +14,7 @@ EOF
 env -i HOME="$home" XDG_RUNTIME_DIR="$home" PATH="$PATH" LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" \
     LANG=C.UTF-8 WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=2 WLR_RENDERER=pixman \
     XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway QT_QPA_PLATFORM=wayland \
-    DBUS_SESSION_BUS_ADDRESS="unix:path=$home/unused" timeout 30 bash -eu <<'EOF'
+    DBUS_SESSION_BUS_ADDRESS="unix:path=$home/unused" SHARE_L_SOAK="${SHARE_L_SOAK:-0}" timeout 180 bash -eu <<'EOF'
 sway --config "$HOME/sway.conf" >"$HOME/log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" || true' EXIT
@@ -28,5 +28,9 @@ for i in {1..80}; do
     sleep 0.1
 done
 if [[ -z "${WAYLAND_DISPLAY:-}" ]]; then cat "$HOME/log"; exit 1; fi
-python3 -m scripts.wayland_smoke
+if [[ "$SHARE_L_SOAK" = 1 ]]; then
+    python3 -m scripts.daemon_smoke
+else
+    python3 -m scripts.wayland_smoke
+fi
 EOF
