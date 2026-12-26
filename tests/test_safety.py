@@ -149,7 +149,8 @@ def test_history_migration_and_retention(tmp_path):
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="FFmpeg required")
 @pytest.mark.parametrize("fmt", ["gif", "mp4"])
 @pytest.mark.parametrize("valid", [True, False])
-def test_recording(shot, tmp_path, fmt, valid):
+def test_recording(shot, tmp_path, fmt, valid, monkeypatch):
+    monkeypatch.setattr(recorder, "copy_text_to_clipboard", lambda text: True)
     src = tmp_path / "input.mp4"
     if valid:
         subprocess.run(
@@ -182,6 +183,7 @@ def test_recording(shot, tmp_path, fmt, valid):
 
 
 def test_dashboard(shot, qapp, monkeypatch):
+    monkeypatch.setattr(config, "token_store", lambda: "")
     from share_l.dashboard import ShareLDashboard
 
     for name in ("init_global_hotkeys", "init_tray"):
