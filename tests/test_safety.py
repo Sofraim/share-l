@@ -194,3 +194,20 @@ def test_dashboard(shot, qapp, monkeypatch):
     dashboard.load_history()
     assert dashboard.list_widget.count() == 1
     dashboard.deleteLater()
+
+
+@pytest.mark.parametrize("save", [False, True])
+def test_upload_uses_selected_format(shot, save, monkeypatch):
+    cfg.data.update(image_format="jpg", task_save_file=save, task_upload=True, task_copy_url=False)
+    sent = []
+
+    def capture(path, *args, **kwargs):
+        assert path.endswith(".jpg")
+        sent.append(Path(path).read_bytes())
+        return "https://example.org/picture"
+
+    monkeypatch.setattr(backends, "upload_file", capture)
+    path, ok = pipeline.process(shot, interactive=False)
+    assert ok and sent[0].startswith(b"\xff\xd8")
+    if save:
+        assert sent[0] == Path(path).read_bytes()

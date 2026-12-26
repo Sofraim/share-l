@@ -45,7 +45,10 @@ def encode(image, ext):
 
 def save_image(image, path, overwrite=False):
     path = Path(path)
-    data = encode(image, path.suffix[1:])
+    return save_bytes(encode(image, path.suffix[1:]), path, overwrite)
+
+
+def save_bytes(data, path, overwrite=False):
     with TemporaryDirectory(dir=path.parent) as folder:
         stage = Path(folder) / "ready"
         with stage.open("xb") as out:
@@ -68,19 +71,27 @@ def process(image, action="auto", edit_path=None, overwrite=False, interactive=T
 
     def run(cancel):
         fp = ""
+        encoded = None
+        ext = options["image_format"]
         if editing or options["task_save_file"]:
-            fp = save_image(image, edit_path or output_path(options["image_format"]), overwrite)
+            target = Path(edit_path or output_path(options["image_format"]))
+            encoded = encode(image, target.suffix[1:])
+            fp = save_bytes(encoded, target, overwrite)
         failures = []
         copied = False
         text = url = ""
         if auto and options["task_copy_image"]:
-            copied = api.clipboard(encode(image, "png"), "image/png")
+            copied = api.clipboard(
+                encoded if encoded and target.suffix.lower() == ".png" else encode(image, "png"), "image/png"
+            )
             if not copied:
                 failures.append("буфер обмена")
         if any(enabled(k) for k in ("run_ocr", "scan_qr", "upload")):
             with TemporaryDirectory(dir=get_secure_runtime_dir()) as folder:
-                temp = Path(folder) / "capture.png"
-                temp.write_bytes(encode(image, "png"))
+                if ext not in ("png", "jpg", "jpeg", "webp"):
+                    raise ValueError("Недопустимый формат")
+                temp = Path(folder) / f"capture.{ext}"
+                temp.write_bytes(encoded or encode(image, ext))
                 for key, reader in (("run_ocr", api.run_ocr), ("scan_qr", api.decode_qr)):
                     if enabled(key) and not cancel.is_set():
                         value = reader(str(temp))
