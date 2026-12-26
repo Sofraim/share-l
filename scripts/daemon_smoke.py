@@ -32,6 +32,7 @@ def main():
                     flush=True,
                 )
             if completed == 60:
+                assert dashboard.active_overlay is None
                 assert dashboard.tray.contextMenu() is not None
                 dashboard.quit_app()
                 return

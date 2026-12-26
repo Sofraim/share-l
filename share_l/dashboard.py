@@ -704,6 +704,18 @@ class ShareLDashboard(QMainWindow):
         self.hide()
         QTimer.singleShot(250 + delay * 1000, lambda: self._do_capture(mode, was_visible))
 
+    def _track_overlay(self, overlay):
+        self.active_overlay = overlay
+        overlay.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        generation = object()
+        self._overlay_generation = generation
+
+        def release():
+            if self._overlay_generation is generation:
+                self.active_overlay = None
+
+        overlay.destroyed.connect(release)
+
     def _do_capture(self, mode, restore_window=False):
         tmp_file = get_secure_temp_file("raw_", "png")
         try:
@@ -712,7 +724,7 @@ class ShareLDashboard(QMainWindow):
                 if restore_window:
                     self.show_window()
                 return
-            self.active_overlay = ShareLOverlay(tmp_file, mode="region" if mode == "fullscreen" else mode)
+            self._track_overlay(ShareLOverlay(tmp_file, mode="region" if mode == "fullscreen" else mode))
         finally:
             Path(tmp_file).unlink(missing_ok=True)
         self.active_overlay.capture_completed.connect(lambda fp: self.on_capture_done(fp, restore_window))
@@ -815,7 +827,7 @@ class ShareLDashboard(QMainWindow):
     def edit_selected(self):
         fp = self.current_file()
         if fp and os.path.exists(fp) and fp.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
-            self.active_overlay = ShareLOverlay(fp, mode="edit")
+            self._track_overlay(ShareLOverlay(fp, mode="edit"))
             self.active_overlay.capture_completed.connect(lambda f: self.load_history())
             self.active_overlay.showFullScreen()
             self.active_overlay.activateWindow()
