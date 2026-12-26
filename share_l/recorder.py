@@ -7,7 +7,11 @@ import shutil
 import signal
 import subprocess
 import time
-from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from .pipeline import output_path, publish
+from .workers import background, run_process
+from .config import get_secure_runtime_dir
 from typing import List, Optional
 from PyQt6.QtWidgets import QWidget, QHBoxLayout, QPushButton, QLabel
 from PyQt6.QtCore import Qt, QTimer, QRect, QPoint, pyqtSignal
@@ -56,11 +60,22 @@ def build_ffmpeg_x11grab_cmd(
     even_w = max(16, width & ~1)
     even_h = max(16, height & ~1)
     return [
-        "ffmpeg", "-y", "-f", "x11grab",
-        "-video_size", f"{even_w}x{even_h}",
-        "-framerate", str(fps),
-        "-i", f"{display}+{even_x},{even_y}",
-        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+        "ffmpeg",
+        "-y",
+        "-f",
+        "x11grab",
+        "-video_size",
+        f"{even_w}x{even_h}",
+        "-framerate",
+        str(fps),
+        "-i",
+        f"{display}+{even_x},{even_y}",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuv420p",
         out_path,
     ]
 
@@ -114,11 +129,7 @@ class RecordControlBar(QWidget):
         self.vd = virtual_desktop or get_virtual_desktop()
         self.capture_rect = rect
         self.fmt = fmt.lower()
-        self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.Tool
-        )
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool)
         self.setStyleSheet(
             """
             QWidget { background: #141517; border: 1px solid #ff4444; border-radius: 8px; }
@@ -196,7 +207,7 @@ class RecordControlBar(QWidget):
         return max(1.0, float(self.vd.max_dpr))
 
     def start_backend(self):
-        if not shutil.which("ffmpeg"):
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
             log.warning("Cannot start recording: ffmpeg is not installed.")
             notify("Share-L Запись", "Для записи видео и GIF установите пакет ffmpeg!")
             self.cancel_recording()
@@ -242,9 +253,7 @@ class RecordControlBar(QWidget):
             if cfg.get("record_audio") and self.fmt == "mp4":
                 cmd.append("-a")
             try:
-                self.proc = subprocess.Popen(
-                    cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-                )
+                self.proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 self.backend_type = "wf"
                 self.raw_video_path = tmp_mp4
                 self.start_time = time.time()
@@ -296,15 +305,6 @@ class RecordControlBar(QWidget):
             log.warning("Failed to start audio capture: %s", exc)
             self.raw_audio_path = ""
 
-    def build_final_path(self) -> str:
-        base_dir = cfg.get("save_dir")
-        if cfg.get("use_month_subfolder"):
-            base_dir = os.path.join(base_dir, datetime.now().strftime("%Y-%m"))
-        os.makedirs(base_dir, exist_ok=True)
-        pattern = cfg.get("filename_pattern") or "ShareL_%Y-%m-%d_%H-%M-%S"
-        fname = datetime.now().strftime(pattern) + f".{self.fmt}"
-        return os.path.join(base_dir, fname)
-
     def stop_recording(self):
         self.ui_timer.stop()
         self.btn_stop.setEnabled(False)
@@ -312,78 +312,143 @@ class RecordControlBar(QWidget):
         self.border_win.close()
         self.hide()
 
+        self.btn_cancel.setEnabled(False)
+        try:
+            result = background("Завершение записи и проверка видео…", self._finish)
+            self.recording_finished.emit(result)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            from PyQt6.QtWidgets import QMessageBox
+
+            paths = "\n".join(p for p in (self.raw_video_path, self.raw_audio_path) if p and os.path.isfile(p))
+            QMessageBox.warning(
+                self,
+                "Share-L",
+                f"Обработка прервана — {type(exc).__name__}. Доступные исходники до выхода из сеанса:\n{paths}",
+            )
+        self.close()
+
+    def _finish(self, cancel):
         terminate_process_safely(self.proc, sig=signal.SIGTERM, timeout_sec=6.0)
         terminate_process_safely(self.audio_proc, sig=signal.SIGINT, timeout_sec=4.0)
 
         time.sleep(0.3)
-        final_path = self.build_final_path()
-
-        if not os.path.exists(self.raw_video_path) or os.path.getsize(self.raw_video_path) < 200:
-            log.warning("Recorded video file is missing or empty: %s", self.raw_video_path)
-            notify("Share-L Ошибка", "Видеофайл пуст или запись прервана.")
-            self.cleanup_temp()
-            self.close()
-            return
-
-        try:
+        if not self.raw_video_path or os.path.getsize(self.raw_video_path) < 200 or cancel.is_set():
+            raise OSError("Missing or incomplete recording")
+        save = cfg.get("task_save_file")
+        target = output_path(self.fmt) if save else None
+        with TemporaryDirectory(dir=target.parent if save else get_secure_runtime_dir()) as folder:
+            final_path = str(Path(folder) / f"recording.{self.fmt}")
             if self.fmt == "gif":
                 fps = int(cfg.get("gif_fps") or 15)
                 vf = f"fps={fps},scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse"
-                subprocess.run(
+                run_process(
                     ["ffmpeg", "-y", "-i", self.raw_video_path, "-vf", vf, "-loop", "0", final_path],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     timeout=90,
+                    check=True,
                 )
-            elif self.raw_audio_path and os.path.exists(self.raw_audio_path) and os.path.getsize(self.raw_audio_path) > 200:
-                subprocess.run(
+            elif (
+                self.raw_audio_path
+                and os.path.exists(self.raw_audio_path)
+                and os.path.getsize(self.raw_audio_path) > 200
+            ):
+                run_process(
                     [
-                        "ffmpeg", "-y", "-i", self.raw_video_path, "-i", self.raw_audio_path,
-                        "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-                        "-c:v", "libx264", "-preset", "fast", "-crf", "22", "-pix_fmt", "yuv420p",
-                        "-c:a", "aac", "-shortest", final_path,
-                    ],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=90,
-                )
-            elif self.raw_video_path.endswith(".webm"):
-                subprocess.run(
-                    [
-                        "ffmpeg", "-y", "-i", self.raw_video_path,
-                        "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-                        "-c:v", "libx264", "-preset", "fast", "-crf", "22", "-pix_fmt", "yuv420p",
+                        "ffmpeg",
+                        "-y",
+                        "-i",
+                        self.raw_video_path,
+                        "-i",
+                        self.raw_audio_path,
+                        "-vf",
+                        "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "fast",
+                        "-crf",
+                        "22",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-c:a",
+                        "aac",
+                        "-shortest",
                         final_path,
                     ],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     timeout=90,
+                    check=True,
+                )
+            elif self.raw_video_path.endswith(".webm"):
+                run_process(
+                    [
+                        "ffmpeg",
+                        "-y",
+                        "-i",
+                        self.raw_video_path,
+                        "-vf",
+                        "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "fast",
+                        "-crf",
+                        "22",
+                        "-pix_fmt",
+                        "yuv420p",
+                        final_path,
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=90,
+                    check=True,
                 )
             else:
-                shutil.move(self.raw_video_path, final_path)
-        except (subprocess.TimeoutExpired, FileNotFoundError, OSError, subprocess.SubprocessError) as exc:
-            log.error("Post-processing recording with ffmpeg failed: %s", exc)
-            notify("Share-L Ошибка", "Ошибка обработки видео через FFmpeg.")
-
-        self.cleanup_temp()
-
-        if os.path.exists(final_path):
+                shutil.copyfile(self.raw_video_path, final_path)
+            probe = run_process(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=codec_type",
+                    "-of",
+                    "csv=p=0",
+                    final_path,
+                ],
+                capture_output=True,
+                timeout=15,
+                check=True,
+            )
+            if probe.stdout.strip() != b"video" or probe.stderr or cancel.is_set():
+                raise OSError("Video validation failed")
+            result = publish(final_path, target) if save else ""
             url = ""
-            if cfg.get("task_upload"):
+            if cfg.get("task_upload") and not cfg.get("private_mode"):
                 url = upload_file(final_path, cfg.get("uploader"))
-                if url and cfg.get("task_copy_url"):
-                    copy_text_to_clipboard(url)
-                    notify("Share-L Upload", f"Запись выгружена:\n{url}")
+                if not url:
+                    if not save:
+                        raise OSError("Upload failed")
+                    notify("Share-L", "Запись сохранена, загрузка не удалась")
+                elif cfg.get("task_copy_url"):
+                    ok = copy_text_to_clipboard(url)
+                    notify("Share-L", "Ссылка скопирована" if ok else "Не удалось скопировать ссылку")
+            elif save:
+                ok = copy_text_to_clipboard(result)
+                if cfg.get("task_show_notification"):
+                    notify(
+                        "Share-L", "Запись сохранена, путь скопирован" if ok else "Запись сохранена, путь не скопирован"
+                    )
             else:
-                copy_text_to_clipboard(final_path)
-                notify(
-                    "Share-L Запись готова",
-                    f"Сохранено: {os.path.basename(final_path)}\n(Путь скопирован в буфер)",
-                )
-            cfg.add_history_entry(final_path, url=url)
-            self.recording_finished.emit(final_path)
-
-        self.close()
+                raise OSError("No destination")
+            if save:
+                cfg.add_history_entry(result, url=url)
+            self.cleanup_temp()
+            return result
 
     def cancel_recording(self):
         self.ui_timer.stop()
