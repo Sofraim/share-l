@@ -256,12 +256,11 @@ class RecordControlBar(QWidget):
         if "WAYLAND_DISPLAY" in env and shutil.which("wf-recorder"):
             tmp_mp4 = get_secure_temp_file("rec_wf_", "mp4")
             cmd = ["wf-recorder", "-D", "-g", f"{x},{y} {w}x{h}", "-r", str(fps), "-f", tmp_mp4]
-            if cfg.get("record_audio") and self.fmt == "mp4":
-                cmd.append("-a")
             try:
                 self.proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 self.backend_type = "wf"
                 self.raw_video_path = tmp_mp4
+                self.start_optional_audio(env)
                 self.start_time = time.time()
                 self.ui_timer.start(500)
                 return
@@ -301,12 +300,26 @@ class RecordControlBar(QWidget):
             self.cancel_recording()
 
     def start_optional_audio(self, env):
-        if self.fmt != "mp4" or not cfg.get("record_audio") or not shutil.which("ffmpeg"):
+        if self.fmt != "mp4" or not self.initial_options["record_audio"] or not shutil.which("ffmpeg"):
             return
         try:
+            env = dict(env)
+            env.setdefault("PULSE_LATENCY_MSEC", "40")
             self.raw_audio_path = get_secure_temp_file("rec_aud_", "aac")
             self.audio_proc = subprocess.Popen(
-                ["ffmpeg", "-y", "-f", "pulse", "-i", "default", "-c:a", "aac", self.raw_audio_path],
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-f",
+                    "pulse",
+                    "-fragment_size",
+                    "4096",
+                    "-i",
+                    "default",
+                    "-c:a",
+                    "aac",
+                    self.raw_audio_path,
+                ],
                 env=env,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
@@ -367,14 +380,9 @@ class RecordControlBar(QWidget):
                 and os.path.exists(self.raw_audio_path)
                 and os.path.getsize(self.raw_audio_path) > 200
             ):
-                run_process(
-                    [
-                        "ffmpeg",
-                        "-y",
-                        "-i",
-                        self.raw_video_path,
-                        "-i",
-                        self.raw_audio_path,
+                video_args = ["-c:v", "copy"]
+                if self.raw_video_path.endswith(".webm"):
+                    video_args = [
                         "-vf",
                         "scale=trunc(iw/2)*2:trunc(ih/2)*2",
                         "-c:v",
@@ -385,6 +393,23 @@ class RecordControlBar(QWidget):
                         "22",
                         "-pix_fmt",
                         "yuv420p",
+                    ]
+                # Preserve every video frame and limit the audio track to the video duration.
+                run_process(
+                    [
+                        "ffmpeg",
+                        "-y",
+                        "-i",
+                        self.raw_video_path,
+                        "-i",
+                        self.raw_audio_path,
+                        "-map",
+                        "0:v:0",
+                        "-map",
+                        "1:a:0",
+                        *video_args,
+                        "-af",
+                        "apad",
                         "-c:a",
                         "aac",
                         "-shortest",
