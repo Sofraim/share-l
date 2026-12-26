@@ -4,64 +4,65 @@ import json
 import logging
 import os
 import secrets
+import tempfile
+import sqlite3
+import time
+import fcntl
+from contextlib import contextmanager, closing
+from functools import lru_cache
 from pathlib import Path
 
 log = logging.getLogger("share_l.config")
 
 
-def get_real_user_info():
-    sudo_user = os.environ.get("SUDO_USER")
-    sudo_uid = os.environ.get("SUDO_UID")
-    if sudo_user and sudo_uid and os.geteuid() == 0:
-        return Path(f"/home/{sudo_user}"), int(sudo_uid)
-    return Path.home(), os.getuid()
-
-
-USER_HOME, USER_UID = get_real_user_info()
+USER_HOME, USER_UID = Path.home(), os.getuid()
 CONFIG_DIR = USER_HOME / ".config" / "share-l"
 CONFIG_PATH = CONFIG_DIR / "settings.json"
-HISTORY_DB_PATH = CONFIG_DIR / "history.json"
+HISTORY_DB_PATH = CONFIG_DIR / "history.sqlite3"
 
 
+def private_dir(path):
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.is_symlink() or path.stat().st_uid != os.geteuid():
+        raise PermissionError("Unsafe private directory")
+    path.chmod(0o700)
+    return path
+
+
+@lru_cache(maxsize=1)
 def get_secure_runtime_dir() -> Path:
-    base_runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{USER_UID}"
-    if not os.path.exists(base_runtime):
-        base_runtime = f"/tmp/share-l-{USER_UID}"
-    sec_dir = Path(base_runtime) / "share-l"
-    sec_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(sec_dir, 0o700)
-    except OSError as exc:
-        log.warning("Failed to chmod 0700 on runtime dir %s: %s", sec_dir, exc)
-    return sec_dir
+    base = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{USER_UID}")
+    if base.is_dir() and base.stat().st_uid == USER_UID and not base.stat().st_mode & 0o077:
+        return private_dir(base / "share-l")
+    return Path(tempfile.mkdtemp(prefix="share-l-"))
 
 
-def get_secure_temp_file(prefix: str = "cap_", ext: str = "png") -> str:
-    sec_dir = get_secure_runtime_dir()
-    token = secrets.token_hex(8)
-    return str(sec_dir / f"{prefix}{token}.{ext}")
+def get_secure_temp_file(prefix="cap_", ext="png"):
+    return str(get_secure_runtime_dir() / f"{prefix}{secrets.token_hex(16)}.{ext}")
 
 
-def atomic_secure_write(path: Path, content: str):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(path.parent, 0o700)
-    except OSError as exc:
-        log.warning("Failed to set 0700 permissions on %s: %s", path.parent, exc)
-    tmp_path = path.with_suffix(".tmp")
-    fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(content)
-    os.replace(tmp_path, path)
-    try:
-        os.chmod(path, 0o600)
-    except OSError as exc:
-        log.warning("Failed to set 0600 permissions on %s: %s", path, exc)
+def atomic_secure_write(path, content):
+    private_dir(path.parent)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        try:
+            f.write(content.encode())
+            f.flush()
+            os.fsync(f.fileno())
+            os.replace(f.name, path)
+        finally:
+            Path(f.name).unlink(missing_ok=True)
+
+
+@contextmanager
+def config_lock():
+    private_dir(CONFIG_DIR)
+    with (CONFIG_DIR / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
 DEFAULT_SAVE_DIR = str(USER_HOME / "Pictures" / "Share-L")
-if (USER_HOME / "Изображения").exists():
-    DEFAULT_SAVE_DIR = str(USER_HOME / "Изображения" / "Share-L")
+
 
 DEFAULT_CONFIG = {
     "save_dir": DEFAULT_SAVE_DIR,
@@ -69,7 +70,7 @@ DEFAULT_CONFIG = {
     "use_month_subfolder": True,
     "image_format": "png",
     "jpeg_quality": 95,
-    "task_open_editor": True,
+    "task_open_editor": False,
     "task_add_effects": False,
     "task_copy_image": True,
     "task_save_file": True,
@@ -80,7 +81,10 @@ DEFAULT_CONFIG = {
     "task_copy_url": True,
     "task_show_notification": True,
     "sec_strip_metadata": True,
-    "sec_ssrf_protection": True,
+    "private_mode": False,
+    "store_ocr": False,
+    "history_days": 30,
+    "schema_version": 2,
     "video_fps": 30,
     "gif_fps": 15,
     "record_audio": False,
@@ -95,7 +99,7 @@ DEFAULT_CONFIG = {
     "magnifier_zoom": 8,
     "magnifier_size": 15,
     "show_crosshair": True,
-    "smart_window_snap": True,
+    "smart_window_snap": False,
     "uploader": "0x0.st",
     "tg_bot_token": "",
     "tg_chat_id": "",
@@ -104,61 +108,175 @@ DEFAULT_CONFIG = {
 }
 
 
+def read_settings():
+    if not CONFIG_PATH.exists():
+        return {}
+    CONFIG_PATH.chmod(0o600)
+    obj = json.loads(CONFIG_PATH.read_text())
+    if not isinstance(obj, dict):
+        raise ValueError("Invalid settings")
+    if type(obj.get("schema_version", 1)) is not int or obj.get("schema_version", 1) > 2:
+        raise ValueError("Unsupported settings version")
+    values = {k: v for k, v in obj.items() if k in DEFAULT_CONFIG and type(v) is type(DEFAULT_CONFIG[k])}
+    limits = {
+        "video_fps": (10, 60),
+        "gif_fps": (5, 30),
+        "history_days": (1, 3650),
+        "jpeg_quality": (1, 100),
+        "fx_border_size": (0, 100),
+        "fx_shadow_blur": (0, 100),
+        "magnifier_size": (1, 100),
+        "magnifier_zoom": (1, 40),
+    }
+    for key, (low, high) in limits.items():
+        if key in values:
+            values[key] = max(low, min(high, values[key]))
+    if "uploader" in obj and "uploader" not in values:
+        values["uploader"] = ""
+    if values.get("image_format", "png") not in ("png", "jpeg", "jpg", "webp"):
+        values["image_format"] = "png"
+    if "task_save_file" in obj and "task_save_file" not in values:
+        values["task_save_file"] = False
+    return values
+
+
+def token_store(value=None):
+    import keyring
+
+    backend = keyring.get_keyring()
+    # Never fall back to plaintext or an arbitrary chained backend.
+    allowed = ("keyring.backends.SecretService", "keyring.backends.kwallet", "keyring.backends.libsecret")
+    if backend.__class__.__module__ == "keyring.backends.chainer":
+        backend = next((item for item in backend.backends if item.__class__.__module__ in allowed), None)
+    if backend.__class__.__module__ not in allowed:
+        from keyring.backends.SecretService import Keyring
+
+        backend = Keyring()
+    if value is None:
+        return backend.get_password("share-l", "telegram") or ""
+    if value:
+        backend.set_password("share-l", "telegram", value)
+    elif backend.get_password("share-l", "telegram"):
+        backend.delete_password("share-l", "telegram")
+    return True
+
+
 class ConfigManager:
     def __init__(self):
         self.data = DEFAULT_CONFIG.copy()
-        self.history = []
-        self.load()
+        if (USER_HOME / "Изображения").exists():
+            self.data["save_dir"] = str(USER_HOME / "Изображения" / "Share-L")
+        self.pending_token = False
+        try:
+            with config_lock():
+                loaded = read_settings()
+                legacy = loaded.pop("tg_bot_token", "")
+                if legacy:
+                    try:
+                        token_store(legacy)
+                    except Exception:
+                        self.pending_token = True
+                        log.warning("Telegram migration deferred: keyring unavailable")
+                    else:
+                        atomic_secure_write(CONFIG_PATH, json.dumps(loaded))
+                self.data.update(loaded)
+                self.data["schema_version"] = 2
+        except (OSError, ValueError):
+            self.data.update(task_save_file=False, private_mode=True)
+            log.warning("Cannot load settings")
         self.load_history()
 
-    def load(self):
-        if CONFIG_PATH.exists():
-            try:
-                loaded = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-                self.data.update(loaded)
-                os.chmod(CONFIG_PATH, 0o600)
-            except (OSError, json.JSONDecodeError, ValueError) as exc:
-                log.warning("Failed to load config from %s: %s", CONFIG_PATH, exc)
-        else:
-            self.save()
-
-    def save(self):
-        try:
-            atomic_secure_write(CONFIG_PATH, json.dumps(self.data, indent=4, ensure_ascii=False))
-        except OSError as exc:
-            log.error("Failed to save config to %s: %s", CONFIG_PATH, exc)
-
     def get(self, key):
+        if key == "tg_bot_token":
+            if self.pending_token:
+                return ""
+            try:
+                return token_store()
+            except Exception:
+                return ""
         return self.data.get(key, DEFAULT_CONFIG.get(key))
 
     def set(self, key, val):
-        self.data[key] = val
-        self.save()
-
-    def load_history(self):
-        if HISTORY_DB_PATH.exists():
-            try:
-                self.history = json.loads(HISTORY_DB_PATH.read_text(encoding="utf-8"))
-                os.chmod(HISTORY_DB_PATH, 0o600)
-            except (OSError, json.JSONDecodeError, ValueError) as exc:
-                log.warning("Failed to load history from %s: %s", HISTORY_DB_PATH, exc)
-                self.history = []
-
-    def add_history_entry(self, filepath: str, url: str = "", ocr_text: str = ""):
-        entry = {
-            "filepath": filepath,
-            "filename": os.path.basename(filepath),
-            "url": url,
-            "ocr": ocr_text,
-            "timestamp": os.path.getmtime(filepath) if os.path.exists(filepath) else 0,
-        }
-        self.history = [h for h in self.history if h.get("filepath") != filepath]
-        self.history.insert(0, entry)
-        self.history = self.history[:200]
+        if key not in DEFAULT_CONFIG or type(val) is not type(DEFAULT_CONFIG[key]):
+            return False
         try:
-            atomic_secure_write(HISTORY_DB_PATH, json.dumps(self.history, indent=2, ensure_ascii=False))
-        except OSError as exc:
-            log.error("Failed to write history to %s: %s", HISTORY_DB_PATH, exc)
+            with config_lock():
+                settings = read_settings()
+                if key == "tg_bot_token":
+                    try:
+                        token_store(val)
+                    except Exception:
+                        return False
+                    settings.pop(key, None)
+                    self.pending_token = False
+                else:
+                    settings[key] = val
+                settings["schema_version"] = 2
+                atomic_secure_write(CONFIG_PATH, json.dumps(settings, ensure_ascii=False, indent=2))
+                self.data.update({k: v for k, v in settings.items() if k != "tg_bot_token"})
+            return True
+        except (ValueError, OSError):
+            log.warning("Cannot persist settings")
+            return False
+
+    def _history(self, entry=None, clear=False):
+        private_dir(CONFIG_DIR)
+        legacy = CONFIG_DIR / "history.json"
+        with closing(sqlite3.connect(HISTORY_DB_PATH)) as db, db:
+            HISTORY_DB_PATH.chmod(0o600)
+            db.execute("CREATE TABLE IF NOT EXISTS captures(path TEXT PRIMARY KEY, url TEXT, ocr TEXT, ts REAL)")
+            db.execute("BEGIN IMMEDIATE")
+            migrate = legacy.exists() and not db.execute("PRAGMA user_version").fetchone()[0]
+            if migrate and not clear:
+                rows = json.loads(legacy.read_text())
+                if not isinstance(rows, list):
+                    raise ValueError("Invalid history")
+                for row in rows:
+                    if isinstance(row, dict) and isinstance(row.get("filepath"), str):
+                        db.execute(
+                            "INSERT OR IGNORE INTO captures VALUES(?,?,?,?)",
+                            (row["filepath"], str(row.get("url", "")), "", float(row.get("timestamp", 0))),
+                        )
+            db.execute("PRAGMA user_version=1")
+            if clear:
+                db.execute("DELETE FROM captures")
+            if entry:
+                db.execute("INSERT OR REPLACE INTO captures VALUES(?,?,?,?)", entry)
+            if not self.get("store_ocr"):
+                db.execute("UPDATE captures SET ocr='' WHERE ocr<>''")
+            days = max(1, min(3650, self.get("history_days")))
+            db.execute(
+                "DELETE FROM captures WHERE ts<? OR path NOT IN (SELECT path FROM captures ORDER BY ts DESC LIMIT 200)",
+                (time.time() - days * 86400,),
+            )
+            self.history = [
+                dict(filepath=p, filename=os.path.basename(p), url=u, ocr=o, timestamp=t)
+                for p, u, o, t in db.execute("SELECT * FROM captures ORDER BY ts DESC")
+            ]
+        if migrate or clear:
+            legacy.unlink(missing_ok=True)
+
+    def load_history(self, **kwargs):
+        try:
+            self._history(**kwargs)
+            return True
+        except (sqlite3.Error, OSError, ValueError, TypeError, OverflowError):
+            log.warning("History unavailable")
+            self.history = []
+            return False
+
+    def add_history_entry(self, filepath, url="", ocr_text=""):
+        if filepath and not self.get("private_mode"):
+            self.load_history(entry=(str(filepath), url, ocr_text if self.get("store_ocr") else "", time.time()))
 
 
-cfg = ConfigManager()
+class LazyConfig:
+    _instance = None
+
+    def __getattr__(self, name):
+        if self._instance is None:
+            self._instance = ConfigManager()
+        return getattr(self._instance, name)
+
+
+cfg = LazyConfig()
