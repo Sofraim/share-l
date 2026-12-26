@@ -2,50 +2,68 @@
 
 import os
 import sys
+from pathlib import Path
 from .config import get_secure_temp_file
 from .logging_setup import setup_logging
 
 
-def drop_root_privileges_safely():
-    if os.geteuid() != 0:
-        return
-    sudo_uid = os.environ.get("SUDO_UID")
-    sudo_gid = os.environ.get("SUDO_GID")
-    if sudo_uid and sudo_gid:
-        uid = int(sudo_uid)
-        gid = int(sudo_gid)
-        runtime_dir = f"/run/user/{uid}"
-        os.environ["XDG_RUNTIME_DIR"] = runtime_dir
-        os.environ["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={runtime_dir}/bus"
-        os.setgroups([])
-        os.setgid(gid)
-        os.setuid(uid)
+def _run_silent_fullscreen():
+    from PyQt6.QtGui import QPixmap
+    from PyQt6.QtWidgets import QApplication
+    from .backends import capture_screen_qt, notify
+    from .effects import apply_image_effects
+    from .pipeline import process
+
+    _app = QApplication(sys.argv)
+    tmp = get_secure_temp_file("raw_")
+    try:
+        if not capture_screen_qt(tmp):
+            raise OSError("Не удалось захватить экран")
+        image = apply_image_effects(QPixmap(tmp)).toImage()
+        _, ok = process(image, interactive=False)
+        sys.exit(0 if ok else 1)
+    except (OSError, ValueError) as exc:
+        notify("Share-L", str(exc))
+        sys.exit(1)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
 
 
 def main():
-    drop_root_privileges_safely()
-    from .backends import capture_full_screen, notify
+    if os.geteuid() == 0:
+        sys.exit("Запускайте Share-L от обычного пользователя без sudo.")
+    os.umask(0o077)
+    from .backends import bind_kde_shortcuts, capture_screen_qt, notify
 
     setup_logging(notify_callback=lambda title, body: notify(title, body))
 
+    if "--bind-kde" in sys.argv:
+        ok, msg = bind_kde_shortcuts()
+        print(msg)
+        notify("Share-L KDE", msg)
+        sys.exit(0 if ok else 1)
+
+    if "--fullscreen" in sys.argv:
+        _run_silent_fullscreen()
+
     for flag, mode in (("--region", "region"), ("--video", "record_mp4"), ("--gif", "record_gif")):
         if flag in sys.argv:
-            tmp_file = get_secure_temp_file("raw_", "png")
-            if not capture_full_screen(tmp_file):
-                notify("Share-L", "Не удалось захватить экран.")
-                sys.exit(1)
-            os.environ["QT_QPA_PLATFORM"] = "xcb"
             from PyQt6.QtWidgets import QApplication
             from .overlay import ShareLOverlay
 
             app = QApplication(sys.argv)
-            ov = ShareLOverlay(tmp_file, mode=mode)
-            ov.destroyed.connect(lambda: os.remove(tmp_file) if os.path.exists(tmp_file) else None)
+            tmp_file = get_secure_temp_file("raw_", "png")
+            try:
+                if not capture_screen_qt(tmp_file):
+                    notify("Share-L", "Не удалось захватить экран.")
+                    sys.exit(1)
+                ov = ShareLOverlay(tmp_file, mode=mode)
+            finally:
+                Path(tmp_file).unlink(missing_ok=True)
             ov.showFullScreen()
             ov.activateWindow()
             sys.exit(app.exec())
 
-    os.environ["QT_QPA_PLATFORM"] = "xcb"
     from PyQt6.QtWidgets import QApplication
     from .dashboard import ShareLDashboard
 
