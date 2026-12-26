@@ -25,3 +25,28 @@ def test_wayland_avoids_x11_helpers(desktop, first, monkeypatch, tmp_path):
     assert not backends.capture_full_screen(str(tmp_path / "missing.png"))
     assert checked[0] == first
     assert not {"maim", "scrot"}.intersection(checked)
+
+
+def test_wayland_recording_never_opens_unrelated_x_display(monkeypatch):
+    from types import SimpleNamespace
+    from PyQt6.QtCore import QRect
+    from share_l import recorder
+
+    stopped = []
+    bar = SimpleNamespace(
+        btn_stop=SimpleNamespace(setEnabled=lambda enabled: None),
+        capture_rect=QRect(0, 0, 100, 100),
+        fmt="mp4",
+        cancel_recording=lambda: stopped.append(True),
+    )
+    monkeypatch.setattr(recorder, "get_wayland_env", lambda: {"WAYLAND_DISPLAY": "wayland-1", "DISPLAY": ":8"})
+    monkeypatch.setattr(recorder.shutil, "which", lambda name: name if name != "wf-recorder" else None)
+    monkeypatch.setattr(recorder, "notify", lambda *args: None)
+
+    def unavailable(args, **kwargs):
+        assert args[0] == "python3"
+        raise FileNotFoundError()
+
+    monkeypatch.setattr(recorder.subprocess, "Popen", unavailable)
+    recorder.RecordControlBar.start_backend(bar)
+    assert stopped == [True]

@@ -268,6 +268,11 @@ class RecordControlBar(QWidget):
             except (FileNotFoundError, OSError, subprocess.SubprocessError) as exc:
                 log.warning("wf-recorder backend failed to start: %s", exc)
 
+        if "WAYLAND_DISPLAY" in env or not env.get("DISPLAY"):
+            notify("Share-L Запись", "Не удалось запустить запись Wayland. Проверьте поддержку записи в окружении.")
+            self.cancel_recording()
+            return
+
         dpr = self._resolve_screen_dpr()
         phys_x = int(round(x * dpr)) & ~1
         phys_y = int(round(y * dpr)) & ~1
@@ -275,7 +280,7 @@ class RecordControlBar(QWidget):
         phys_h = max(16, int(round(h * dpr)) & ~1)
 
         tmp_mp4 = get_secure_temp_file("rec_x11_", "mp4")
-        display = env.get("DISPLAY", ":0")
+        display = env["DISPLAY"]
         cmd = build_ffmpeg_x11grab_cmd(display, phys_x, phys_y, phys_w, phys_h, fps, tmp_mp4)
         try:
             self.proc = subprocess.Popen(
