@@ -40,8 +40,8 @@ class QRDialog(QDialog):
 
     def copy_qr(self):
         if os.path.exists(self.tmp_qr):
-            copy_image_to_clipboard(self.tmp_qr)
-            notify("Share-L QR", "QR-код скопирован в буфер обмена!", self.tmp_qr)
+            ok = copy_image_to_clipboard(self.tmp_qr)
+            notify("Share-L QR", "QR-код скопирован" if ok else "Ошибка копирования")
 
     def closeEvent(self, event):
         if os.path.exists(self.tmp_qr):
