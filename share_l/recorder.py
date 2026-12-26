@@ -420,8 +420,6 @@ class RecordControlBar(QWidget):
                     "ffprobe",
                     "-v",
                     "error",
-                    "-select_streams",
-                    "v:0",
                     "-show_entries",
                     "stream=codec_type",
                     "-of",
@@ -432,7 +430,10 @@ class RecordControlBar(QWidget):
                 timeout=15,
                 check=True,
             )
-            if probe.stdout.strip() != b"video" or probe.stderr or cancel.is_set():
+            streams = probe.stdout.splitlines()
+            if self.fmt == "mp4" and initial["record_audio"] and b"audio" not in streams:
+                raise OSError("Missing requested audio stream")
+            if b"video" not in streams or probe.stderr or cancel.is_set():
                 raise OSError("Video validation failed")
             os.chmod(final_path, 0o600)
             save = save and cfg.snapshot()["task_save_file"]
