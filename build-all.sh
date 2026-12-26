@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -e
+set -eo pipefail
 
 VERSION="$(python3 -c 'from share_l import __version__; print(__version__)')"
 WORK_DIR="$(pwd)/build_multi"
@@ -14,7 +14,8 @@ mkdir -p "$STAGE_DIR/usr/share/applications"
 mkdir -p "$DIST_DIR"
 
 # 1. Подготовка общих файлов программы
-cp -r share_l "$STAGE_DIR/usr/share/share-l/"
+mkdir -p "$STAGE_DIR/usr/share/share-l/share_l"
+cp share_l/*.py "$STAGE_DIR/usr/share/share-l/share_l/"
 cp pyproject.toml LICENSE README.md "$STAGE_DIR/usr/share/share-l/"
 
 # Заменяем путь /usr/local/bin/share-l на стандартный системный /usr/bin/share-l внутри пакета
@@ -22,8 +23,8 @@ sed -i 's|/usr/local/bin/share-l|/usr/bin/share-l|g' "$STAGE_DIR/usr/share/share
 
 cat << 'LAUNCHER' > "$STAGE_DIR/usr/bin/share-l"
 #!/usr/bin/env bash
-export PYTHONPATH="/usr/share/share-l"
-exec python3 -m share_l.main "$@"
+cd /usr/share/share-l
+exec /usr/bin/python3 -Es -m share_l.main "$@"
 LAUNCHER
 chmod 0755 "$STAGE_DIR/usr/bin/share-l"
 
@@ -54,7 +55,7 @@ Section: utils
 Priority: optional
 Architecture: all
 Maintainer: Sofraim <sofraim@users.noreply.github.com>
-Depends: python3 (>= 3.9), python3-pyqt6, python3-pil, python3-zbar, tesseract-ocr, tesseract-ocr-rus, tesseract-ocr-eng, wl-clipboard, xclip, xdotool, curl, ffmpeg, qrencode, libnotify-bin
+Depends: python3 (>= 3.9), python3-pyqt6, python3-pil, python3-keyring, zbar-tools, libnotify-bin, tesseract-ocr, tesseract-ocr-rus, tesseract-ocr-eng, wl-clipboard, xclip, xdotool, curl, ffmpeg, qrencode
 Description: Native screen capture, OCR and productivity tool for Linux (Wayland & X11)
  Share-L is a screen capture tool inspired by ShareX, built for Linux
  with Wayland and X11 support, annotation tools, and secure RAM buffers.
@@ -77,7 +78,7 @@ Summary:        Native screen capture, OCR and productivity tool for Linux (Wayl
 License:        GPL-3.0-or-later
 URL:            https://github.com/Sofraim/share-l
 BuildArch:      noarch
-Requires:       python3, python3-pyqt6, python3-pillow, zbar, tesseract, wl-clipboard, xclip, xdotool, curl, qrencode, libnotify
+Requires:       python3, python3-pyqt6, python3-pillow, python3-keyring, ffmpeg, zbar, tesseract, wl-clipboard, xclip, xdotool, curl, qrencode, libnotify
 
 %description
 Share-L is a powerful screen capture tool inspired by ShareX, built for Linux
@@ -93,7 +94,8 @@ cp -r "$STAGE_DIR/usr/"* %{buildroot}/usr/
 /usr/share/applications/share-l.desktop
 EOF
 
-rpmbuild --define "_topdir $RPM_TOP" -bb "$RPM_TOP/SPECS/share-l.spec" >/dev/null 2>&1
+mkdir -p "$RPM_TOP/tmp" "$RPM_TOP/db"
+rpmbuild --define "_tmppath $RPM_TOP/tmp" --define "_dbpath $RPM_TOP/db" --define "_topdir $RPM_TOP" -bb "$RPM_TOP/SPECS/share-l.spec"
 cp "$RPM_TOP/RPMS/noarch/"*.rpm "$DIST_DIR/share-l-${VERSION}-1.noarch.rpm"
 
 # ==========================================
@@ -121,6 +123,7 @@ license = GPL-3.0-or-later
 depend = python
 depend = python-pyqt6
 depend = python-pillow
+depend = python-keyring
 depend = python-pynput
 depend = zbar
 depend = tesseract
@@ -157,7 +160,7 @@ arch=('any')
 url="https://github.com/Sofraim/share-l"
 license=('GPL-3.0-or-later')
 depends=(
-  'python' 'python-pyqt6' 'python-pillow' 'python-pynput'
+  'python' 'python-pyqt6' 'python-pillow' 'python-pynput' 'python-keyring'
   'zbar' 'tesseract' 'tesseract-data-rus' 'tesseract-data-eng'
   'wl-clipboard' 'xclip' 'xdotool' 'curl' 'ffmpeg' 'qrencode' 'libnotify'
 )
@@ -171,7 +174,7 @@ package() {
   sed -i 's|/usr/local/bin/share-l|/usr/bin/share-l|g' "\$pkgdir/usr/share/share-l/share_l/"*.py
 
   install -dm755 "\$pkgdir/usr/bin"
-  printf '#!/usr/bin/env bash\nexport PYTHONPATH="/usr/share/share-l"\nexec python3 -m share_l.main "\$@"\n' > "\$pkgdir/usr/bin/share-l"
+  printf '#!/usr/bin/env bash\ncd /usr/share/share-l\nexec /usr/bin/python3 -Es -m share_l.main "\$@"\n' > "\$pkgdir/usr/bin/share-l"
   chmod 0755 "\$pkgdir/usr/bin/share-l"
 }
 EOF
