@@ -183,7 +183,11 @@ class RecordControlBar(QWidget):
         self.ui_timer = QTimer(self)
         self.ui_timer.timeout.connect(self.update_timer_ui)
 
-        QTimer.singleShot(200, self.start_backend)
+        self.start_timer = QTimer(self)
+        self.start_timer.setSingleShot(True)
+        self.start_timer.timeout.connect(self.start_backend)
+        self.start_timer.start(200)
+        self.btn_stop.setEnabled(False)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -207,6 +211,7 @@ class RecordControlBar(QWidget):
         return max(1.0, float(self.vd.max_dpr))
 
     def start_backend(self):
+        self.btn_stop.setEnabled(True)
         if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
             log.warning("Cannot start recording: ffmpeg is not installed.")
             notify("Share-L Запись", "Для записи видео и GIF установите пакет ffmpeg!")
@@ -426,6 +431,7 @@ class RecordControlBar(QWidget):
             )
             if probe.stdout.strip() != b"video" or probe.stderr or cancel.is_set():
                 raise OSError("Video validation failed")
+            os.chmod(final_path, 0o600)
             result = publish(final_path, target) if save else ""
             url = ""
             if cfg.get("task_upload") and not cfg.get("private_mode"):
@@ -451,6 +457,7 @@ class RecordControlBar(QWidget):
             return result
 
     def cancel_recording(self):
+        self.start_timer.stop()
         self.ui_timer.stop()
         self.border_win.close()
         terminate_process_safely(self.proc, sig=signal.SIGKILL, timeout_sec=2.0)
