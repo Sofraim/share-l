@@ -43,7 +43,7 @@ def get_wayland_env():
 
     runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{USER_UID}"
     env["XDG_RUNTIME_DIR"] = runtime_dir
-    env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={runtime_dir}/bus"
+    env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={runtime_dir}/bus")
 
     if is_x11_session():
         env.pop("WAYLAND_DISPLAY", None)
@@ -52,12 +52,12 @@ def get_wayland_env():
         return env
 
     env["GDK_BACKEND"] = "wayland,x11"
-    for sock in ("wayland-0", "wayland-1"):
-        if os.path.exists(os.path.join(runtime_dir, sock)):
-            env["WAYLAND_DISPLAY"] = sock
-            break
+    if not env.get("WAYLAND_DISPLAY"):
+        for sock in ("wayland-0", "wayland-1"):
+            if os.path.exists(os.path.join(runtime_dir, sock)):
+                env["WAYLAND_DISPLAY"] = sock
+                break
 
-    env.setdefault("DISPLAY", ":0")
     return env
 
 
@@ -167,14 +167,14 @@ def capture_full_screen(tmp_path: str, delay_sec: int = 0, timeout_sec: float = 
     env = get_wayland_env()
     de = detect_desktop_environment()
 
-    if de == "kde" or shutil.which("spectacle"):
-        backends_order = ["spectacle", "scrot", "maim", "grim", "gnome-screenshot"]
-    elif is_x11_session():
+    if is_x11_session():
         backends_order = ["scrot", "spectacle", "maim", "gnome-screenshot"]
+    elif de == "kde":
+        backends_order = ["spectacle", "grim"]
     elif de in ("hyprland", "sway"):
-        backends_order = ["grim", "spectacle", "gnome-screenshot", "maim"]
+        backends_order = ["grim", "spectacle", "gnome-screenshot"]
     else:
-        backends_order = ["gnome-screenshot", "spectacle", "grim", "scrot", "maim"]
+        backends_order = ["gnome-screenshot", "spectacle", "grim"]
 
     for tool in backends_order:
         if not shutil.which(tool):
