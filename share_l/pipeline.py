@@ -60,7 +60,7 @@ def save_bytes(data, path, overwrite=False):
 
 
 def process(image, action="auto", edit_path=None, overwrite=False, interactive=True):
-    options = cfg.data.copy()
+    options = cfg.snapshot()
     if options["private_mode"]:
         options["task_upload"] = False
     auto = action == "auto"
@@ -104,13 +104,15 @@ def process(image, action="auto", edit_path=None, overwrite=False, interactive=T
                             if not copied:
                                 failures.append("буфер обмена")
                 if enabled("upload") and not cancel.is_set():
-                    url = api.upload_file(str(temp), options["uploader"], clean=options["sec_strip_metadata"])
+                    if not auto or cfg.upload_still_allowed(options):
+                        url = api.upload_file(str(temp), options["uploader"], clean=options["sec_strip_metadata"])
                     if not url:
                         failures.append("загрузка")
                     elif not auto or options["task_copy_url"]:
                         copied = api.copy_text_to_clipboard(url)
                         if not copied:
                             failures.append("копирование ссылки")
+        cfg.snapshot()
         if fp:
             cfg.add_history_entry(fp, url, text)
         if cancel.is_set():

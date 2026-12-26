@@ -166,6 +166,8 @@ class ConfigManager:
         self.data = DEFAULT_CONFIG.copy()
         if (USER_HOME / "Изображения").exists():
             self.data["save_dir"] = str(USER_HOME / "Изображения" / "Share-L")
+        self._defaults = self.data.copy()
+        self._revision = None
         self.pending_token = False
         try:
             with config_lock():
@@ -179,12 +181,49 @@ class ConfigManager:
                         log.warning("Telegram migration deferred: keyring unavailable")
                     else:
                         atomic_secure_write(CONFIG_PATH, json.dumps(loaded))
+                self._revision = self._file_revision()
                 self.data.update(loaded)
                 self.data["schema_version"] = 2
         except (OSError, ValueError):
             self.data.update(task_save_file=False, private_mode=True)
             log.warning("Cannot load settings")
         self.load_history()
+
+    @staticmethod
+    def _file_revision():
+        try:
+            stat = CONFIG_PATH.stat()
+        except FileNotFoundError:
+            return None
+        return stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+    def snapshot(self):
+        """Refresh settings at operation boundaries, including changes by other instances."""
+        try:
+            with config_lock():
+                revision = self._file_revision()
+                if revision != self._revision:
+                    if revision is None:
+                        raise ValueError("Settings removed during operation")
+                    loaded = read_settings()
+                    self.pending_token = bool(loaded.pop("tg_bot_token", ""))
+                    self.data = {**self._defaults, **loaded}
+                    self._revision = revision
+        except (OSError, ValueError):
+            self.data.update(task_upload=False, task_save_file=False, private_mode=True, store_ocr=False)
+            log.warning("Settings unavailable, disabling persistent output and automatic uploads")
+        return self.data.copy()
+
+    def upload_still_allowed(self, initial):
+        latest = self.snapshot()
+        destination = ("uploader", "custom_sxcu_url", "custom_sxcu_field", "tg_chat_id", "sec_strip_metadata")
+        return (
+            initial["task_upload"]
+            and not initial["private_mode"]
+            and latest["task_upload"]
+            and not latest["private_mode"]
+            and all(initial[key] == latest[key] for key in destination)
+        )
 
     def get(self, key):
         if key == "tg_bot_token":
@@ -213,6 +252,7 @@ class ConfigManager:
                     settings[key] = val
                 settings["schema_version"] = 2
                 atomic_secure_write(CONFIG_PATH, json.dumps(settings, ensure_ascii=False, indent=2))
+                self._revision = self._file_revision()
                 self.data.update({k: v for k, v in settings.items() if k != "tg_bot_token"})
             return True
         except (ValueError, OSError):
