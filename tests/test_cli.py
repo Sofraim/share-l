@@ -14,7 +14,7 @@ from PyQt6.QtGui import QImage,QColor
 from share_l import backends, main,overlay
 from share_l.config import cfg
 cfg.data.update(task_save_file=False,task_copy_image=False,task_show_notification=False)
-def capture(path):
+def capture(path, **kwargs):
     image=QImage(200,100,QImage.Format.Format_RGB32)
     image.fill(QColor("blue"))
     return image.save(path,"PNG")

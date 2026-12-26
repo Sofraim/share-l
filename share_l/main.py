@@ -17,7 +17,7 @@ def _run_silent_fullscreen():
     _app = QApplication(sys.argv)
     tmp = get_secure_temp_file("raw_")
     try:
-        if not capture_screen_qt(tmp):
+        if not capture_screen_qt(tmp, allow_portal=False):
             raise OSError("Не удалось захватить экран")
         image = apply_image_effects(QPixmap(tmp)).toImage()
         _, ok = process(image, interactive=False)
@@ -55,7 +55,7 @@ def main():
             app = QApplication(sys.argv)
             tmp_file = get_secure_temp_file("raw_", "png")
             try:
-                if not capture_screen_qt(tmp_file):
+                if not capture_screen_qt(tmp_file, allow_portal=mode == "region"):
                     notify("Share-L", "Не удалось захватить экран.")
                     sys.exit(1)
                 ov = ShareLOverlay(tmp_file, mode=mode)

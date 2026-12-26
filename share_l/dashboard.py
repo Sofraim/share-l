@@ -707,7 +707,7 @@ class ShareLDashboard(QMainWindow):
     def _do_capture(self, mode, restore_window=False):
         tmp_file = get_secure_temp_file("raw_", "png")
         try:
-            if not capture_screen_qt(tmp_file):
+            if not capture_screen_qt(tmp_file, allow_portal=not mode.startswith("record_")):
                 notify("Share-L Ошибка", "Не удалось получить снимок экрана.")
                 if restore_window:
                     self.show_window()

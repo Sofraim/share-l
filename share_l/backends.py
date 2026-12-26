@@ -82,7 +82,7 @@ def _is_solid_black_image(filepath: str) -> bool:
         return True
 
 
-def capture_screen_qt(tmp_path: str, delay_sec: int = 0) -> bool:
+def capture_screen_qt(tmp_path: str, delay_sec: int = 0, *, allow_portal=True) -> bool:
     """Capture virtual desktop natively via Qt on X11, falling back to CLI tools on Wayland."""
     if delay_sec > 0:
         time.sleep(delay_sec)
@@ -109,7 +109,16 @@ def capture_screen_qt(tmp_path: str, delay_sec: int = 0) -> bool:
         except Exception as exc:
             log.warning("Qt native screen grab failed: %s", exc)
 
-    return capture_full_screen(tmp_path, delay_sec=0)
+    if capture_full_screen(tmp_path, delay_sec=0):
+        return True
+    if not allow_portal or is_x11_session() or not os.environ.get("WAYLAND_DISPLAY"):
+        return False
+    options = cfg.snapshot()
+    if options["private_mode"] or not options["task_save_file"]:
+        return False
+    from . import portal
+
+    return portal.offer_capture(tmp_path)
 
 
 def strip_image_metadata(filepath: str) -> bool:
@@ -228,7 +237,11 @@ def capture_full_screen(tmp_path: str, delay_sec: int = 0, timeout_sec: float = 
             except (FileNotFoundError, OSError, subprocess.SubprocessError) as exc:
                 log.warning("Capture tool %s failed: %s", tool, exc)
 
-    log.error("All screen capture backends failed or returned black images.")
+    log.warning("Native capture helpers failed or returned black images.")
+    try:
+        Path(tmp_path).unlink(missing_ok=True)
+    except OSError:
+        log.warning("Cannot remove incomplete screenshot")
     return False
 
 
