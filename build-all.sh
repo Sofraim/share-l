@@ -55,7 +55,7 @@ Section: utils
 Priority: optional
 Architecture: all
 Maintainer: Sofraim <sofraim@users.noreply.github.com>
-Depends: python3 (>= 3.9), python3-pyqt6, python3-pil, python3-keyring, zbar-tools, libnotify-bin, tesseract-ocr, tesseract-ocr-rus, tesseract-ocr-eng, wl-clipboard, xclip, xdotool, curl, ffmpeg, qrencode
+Depends: python3 (>= 3.9), python3-pyqt6, python3-keyring, zbar-tools, libnotify-bin, tesseract-ocr, tesseract-ocr-rus, tesseract-ocr-eng, wl-clipboard, xclip, xdotool, curl, ffmpeg, qrencode
 Description: Native screen capture, OCR and productivity tool for Linux (Wayland & X11)
  Share-L is a screen capture tool inspired by ShareX, built for Linux
  with Wayland and X11 support, annotation tools, and secure RAM buffers.
@@ -78,7 +78,7 @@ Summary:        Native screen capture, OCR and productivity tool for Linux (Wayl
 License:        GPL-3.0-or-later
 URL:            https://github.com/Sofraim/share-l
 BuildArch:      noarch
-Requires:       python3, python3-pyqt6, python3-pillow, python3-keyring, ffmpeg, zbar, tesseract, wl-clipboard, xclip, xdotool, curl, qrencode, libnotify
+Requires:       python3, python3-pyqt6, python3-keyring, ffmpeg, zbar, tesseract, wl-clipboard, xclip, xdotool, curl, qrencode, libnotify
 
 %description
 Share-L is a powerful screen capture tool inspired by ShareX, built for Linux
@@ -122,7 +122,6 @@ arch = any
 license = GPL-3.0-or-later
 depend = python
 depend = python-pyqt6
-depend = python-pillow
 depend = python-keyring
 depend = python-pynput
 depend = zbar
@@ -160,7 +159,7 @@ arch=('any')
 url="https://github.com/Sofraim/share-l"
 license=('GPL-3.0-or-later')
 depends=(
-  'python' 'python-pyqt6' 'python-pillow' 'python-pynput' 'python-keyring'
+  'python' 'python-pyqt6' 'python-pynput' 'python-keyring'
   'zbar' 'tesseract' 'tesseract-data-rus' 'tesseract-data-eng'
   'wl-clipboard' 'xclip' 'xdotool' 'curl' 'ffmpeg' 'qrencode' 'libnotify'
 )
