@@ -3,7 +3,6 @@ from pathlib import Path
 from .workers import background
 import logging
 import os
-import shutil
 import subprocess
 import time
 from PyQt6.QtWidgets import (
@@ -36,6 +35,7 @@ from . import __version__
 from .config import cfg, get_secure_temp_file, get_secure_runtime_dir
 from .backends import (
     bind_kde_shortcuts,
+    launcher_path,
     capture_screen_qt,
     copy_image_to_clipboard,
     upload_file,
@@ -563,7 +563,7 @@ class ShareLDashboard(QMainWindow):
             )
             schema = "org.gnome.settings-daemon.plugins.media-keys"
             base = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings"
-            bin_path = shutil.which("share-l") or "/usr/local/bin/share-l"
+            bin_path = launcher_path()
             bindings = [
                 (f"{base}/share-l-region/", "Share-L Region Capture", f"{bin_path} --region", "Print"),
                 (f"{base}/share-l-fullscreen/", "Share-L Fullscreen", f"{bin_path} --fullscreen", "<Alt>Print"),

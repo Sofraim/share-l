@@ -232,13 +232,20 @@ def capture_full_screen(tmp_path: str, delay_sec: int = 0, timeout_sec: float = 
     return False
 
 
+def launcher_path():
+    local = Path.home() / ".local/bin/share-l"
+    if local.is_file() and os.access(local, os.X_OK):
+        return str(local)
+    return shutil.which("share-l") or "/usr/bin/share-l"
+
+
 def bind_kde_shortcuts() -> Tuple[bool, str]:
     """Bind Print (region) and Alt+Print (fullscreen) in KDE Plasma 6 and unbind Spectacle."""
     kwrite = shutil.which("kwriteconfig6") or shutil.which("kwriteconfig5")
     if not kwrite:
         return False, "Не найден kwriteconfig6."
 
-    bin_path = shutil.which("share-l") or "/usr/local/bin/share-l"
+    bin_path = launcher_path()
     apps_dir = Path.home() / ".local" / "share" / "applications"
     apps_dir.mkdir(parents=True, exist_ok=True)
 
