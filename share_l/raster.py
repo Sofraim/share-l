@@ -22,10 +22,12 @@ def encode(image, ext, quality=95, strip=True):
         raise OSError("Не удалось подготовить изображение")
     if strip:
         # Construct from raw pixels without text, EXIF or an embedded color profile.
-        image = image.convertToFormat(QImage.Format.Format_RGBA8888)
-        data = image.constBits().asstring(image.sizeInBytes())
-        image = QImage(data, image.width(), image.height(), image.bytesPerLine(), image.format())
-    if not image.save(buf, fmt, -1 if fmt == "PNG" else quality):
+        # Keep the owner alive until Qt finishes reading the borrowed buffer.
+        owner = image
+        if image.format() not in (QImage.Format.Format_RGB32, QImage.Format.Format_RGBA8888):
+            owner = image.convertToFormat(QImage.Format.Format_RGBA8888)
+        image = QImage(owner.constBits(), owner.width(), owner.height(), owner.bytesPerLine(), owner.format())
+    if not image.save(buf, fmt, 80 if fmt == "PNG" else quality):
         raise OSError("Ошибка кодирования изображения")
     return bytes(buf.data())
 
