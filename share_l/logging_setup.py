@@ -15,7 +15,8 @@ def get_log_file_path() -> Path:
     state_home = os.environ.get("XDG_STATE_HOME")
     base_dir = Path(state_home) if state_home else (Path.home() / ".local" / "state")
     log_dir = base_dir / "share-l"
-    log_dir.mkdir(parents=True, exist_ok=True)
+    log_dir.mkdir(mode=0o700,parents=True, exist_ok=True)
+    log_dir.chmod(0o700)
     return log_dir / "share-l.log"
 
 
@@ -58,7 +59,7 @@ def setup_logging(notify_callback: Optional[Callable[[str, str], None]] = None) 
             try:
                 notify_callback(
                     "Share-L Ошибка",
-                    f"Внутренняя ошибка: {exc_value}. Подробности в share-l.log",
+                    "Внутренняя ошибка. Подробности в share-l.log",
                 )
             except OSError as notify_err:
                 logger.warning("Failed to send error notification: %s", notify_err)
