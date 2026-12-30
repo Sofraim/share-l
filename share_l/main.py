@@ -33,6 +33,12 @@ def main():
     if os.geteuid() == 0:
         sys.exit("Запускайте Share-L от обычного пользователя без sudo.")
     os.umask(0o077)
+    if "--doctor" in sys.argv:
+        from .doctor import report
+
+        report()
+        return
+
     from .backends import bind_kde_shortcuts, capture_screen_qt, notify
 
     setup_logging(notify_callback=lambda title, body: notify(title, body))

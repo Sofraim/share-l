@@ -172,20 +172,21 @@ def is_safe_public_url(url):
         return False
 
 
+def capture_tools():
+    """Candidate order shared by capture and read-only diagnostics."""
+    if is_x11_session():
+        return ("scrot", "spectacle", "maim", "gnome-screenshot")
+    de = detect_desktop_environment()
+    if de == "kde":
+        return ("spectacle", "grim")
+    if de in ("hyprland", "sway"):
+        return ("grim", "spectacle", "gnome-screenshot")
+    return ("gnome-screenshot", "spectacle", "grim")
+
+
 def capture_full_screen(tmp_path: str, delay_sec: int = 0, timeout_sec: float = CAPTURE_TIMEOUT_SEC) -> bool:
     env = get_wayland_env()
-    de = detect_desktop_environment()
-
-    if is_x11_session():
-        backends_order = ["scrot", "spectacle", "maim", "gnome-screenshot"]
-    elif de == "kde":
-        backends_order = ["spectacle", "grim"]
-    elif de in ("hyprland", "sway"):
-        backends_order = ["grim", "spectacle", "gnome-screenshot"]
-    else:
-        backends_order = ["gnome-screenshot", "spectacle", "grim"]
-
-    for tool in backends_order:
+    for tool in capture_tools():
         if not shutil.which(tool):
             continue
 
@@ -366,7 +367,7 @@ def bind_kde_shortcuts() -> Tuple[bool, str]:
 
 def get_visible_windows_rects() -> list:
     rects = []
-    if not shutil.which("xdotool"):
+    if not is_x11_session() or not shutil.which("xdotool"):
         return rects
     try:
         out = subprocess.check_output(
