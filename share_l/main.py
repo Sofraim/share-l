@@ -34,6 +34,12 @@ def main():
     if os.geteuid() == 0:
         sys.exit("Запускайте Share-L от обычного пользователя без sudo.")
     os.umask(0o077)
+    if "--forget-monitor" in sys.argv:
+        from .config import CONFIG_DIR, private_dir
+
+        (private_dir(CONFIG_DIR) / "monitor.token").unlink(missing_ok=True)
+        print("При следующем захвате Share-L запросит выбор монитора.")
+        return
     if "--doctor" in sys.argv:
         from .doctor import report
 

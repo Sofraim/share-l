@@ -6,6 +6,8 @@ import select
 import signal
 import sys
 import time
+import tempfile
+from pathlib import Path
 
 import gi
 
@@ -49,14 +51,68 @@ def request(bus, method, signature, args, options):
         bus.signal_unsubscribe(sub)
 
 
+TOKEN = Path.home() / ".config" / "share-l" / "monitor.token"
+
+
+def supports_restore(bus):
+    try:
+        reply = bus.call_sync(
+            SERVICE, ROOT, "org.freedesktop.DBus.Properties", "Get", V("(ss)", (CAST, "version")), None, 0, 2000, None
+        )
+        return reply.unpack()[0] >= 4
+    except GLib.Error:
+        return False
+
+
+def take_token():
+    # A token can only be used once. Never put it in argv, environment or logs.
+    try:
+        if TOKEN.parent.is_symlink() or TOKEN.parent.stat().st_uid != os.getuid():
+            return None
+        with os.fdopen(os.open(TOKEN, os.O_RDONLY | os.O_NOFOLLOW), "rb") as f:
+            token = f.read(4097)
+        TOKEN.unlink()
+        if 0 < len(token) <= 4096 and b"\x00" not in token:
+            return token.decode()
+    except (OSError, UnicodeError):
+        pass
+    return None
+
+
+def save_token(token):
+    try:
+        TOKEN.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if TOKEN.parent.is_symlink() or TOKEN.parent.stat().st_uid != os.getuid():
+            return
+        with tempfile.NamedTemporaryFile(dir=TOKEN.parent, delete=False) as f:
+            try:
+                f.write(token.encode())
+                f.flush()
+                os.replace(f.name, TOKEN)
+            finally:
+                Path(f.name).unlink(missing_ok=True)
+    except OSError:
+        print("Cannot save monitor choice", file=sys.stderr)
+
+
 def open_monitor(bus):
     session = request(
         bus, "CreateSession", "(a{sv})", (), {"session_handle_token": V("s", "sharel_" + secrets.token_hex(12))}
     )["session_handle"]
-    request(bus, "SelectSources", "(oa{sv})", (session,), {"types": V("u", 1), "multiple": V("b", False)})
-    streams = request(bus, "Start", "(osa{sv})", (session, ""), {})["streams"]
+    options = {"types": V("u", 1), "multiple": V("b", False)}
+    persist = supports_restore(bus)
+    if persist:
+        options["persist_mode"] = V("u", 2)
+        token = take_token()
+        if token:
+            options["restore_token"] = V("s", token)
+    request(bus, "SelectSources", "(oa{sv})", (session,), options)
+    result = request(bus, "Start", "(osa{sv})", (session, ""), {})
+    streams = result["streams"]
     if len(streams) != 1:
         raise RuntimeError("Expected one monitor")
+    if persist and result.get("restore_token"):
+        save_token(result["restore_token"])
     reply, fds = bus.call_with_unix_fd_list_sync(
         SERVICE, ROOT, CAST, "OpenPipeWireRemote", V("(oa{sv})", (session, {})), None, 0, 5000, None, None
     )
