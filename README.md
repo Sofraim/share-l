@@ -17,6 +17,7 @@
 sudo apt update
 sudo apt install git python3-pip python3-setuptools python3-wheel \
   python3-pyqt6 python3-keyring python3-pynput qt6-wayland qt6-image-formats-plugins \
+  python3-gi gir1.2-gstreamer-1.0 gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
   wl-clipboard xclip ffmpeg zbar-tools qrencode tesseract-ocr \
   tesseract-ocr-rus tesseract-ocr-eng libnotify-bin curl xdotool
 git clone https://github.com/sofraim/share-l.git
@@ -38,6 +39,7 @@ systemctl --user enable --now share-l.service
 
 | Аргумент | Действие |
 |---|---|
+| --forget-monitor | Забыть выбор монитора GNOME для следующего захвата |
 | --doctor | Проверить окружение без снимка экрана |
 | --region | Выделить область |
 | --fullscreen | Захватить весь экран |

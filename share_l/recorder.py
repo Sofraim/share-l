@@ -273,7 +273,14 @@ class RecordControlBar(QWidget):
 
         if "WAYLAND_DISPLAY" in env and shutil.which("wf-recorder"):
             tmp_mp4 = get_secure_temp_file("rec_wf_", "mp4")
-            cmd = ["wf-recorder", "-D", "-g", f"{x},{y} {w}x{h}", "-r", str(fps), "-f", tmp_mp4]
+            # Match RGB conversion to the H.264 metadata, including on versions
+            # of wf-recorder that otherwise mark limited YUV as full-range.
+            cmd = [
+                "wf-recorder", "-D", "-c", "libx264",
+                "-F", "scale=out_range=tv:out_color_matrix=bt709,format=yuv420p",
+                "-p", "x264-params=fullrange=off:colormatrix=bt709",
+                "-g", f"{x},{y} {w}x{h}", "-r", str(fps), "-f", tmp_mp4,
+            ]
             try:
                 self.proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 self.backend_type = "wf"

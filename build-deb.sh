@@ -20,22 +20,13 @@ cp pyproject.toml LICENSE README.md "$BUILD_DIR/usr/share/share-l/"
 # Создаем бинарник-обертку
 cat << 'LAUNCHER' > "$BUILD_DIR/usr/bin/share-l"
 #!/usr/bin/env bash
-cd /usr/share/share-l
+cd /usr/share/share-l || exit 1
 exec /usr/bin/python3 -Es -m share_l.main "$@"
 LAUNCHER
 chmod +x "$BUILD_DIR/usr/bin/share-l"
 
 # Создаем .desktop ярлык
-cat << 'DESKTOP' > "$BUILD_DIR/usr/share/applications/share-l.desktop"
-[Desktop Entry]
-Name=Share-L
-Comment=Screen capture, file sharing and productivity tool for Linux
-Exec=/usr/bin/share-l
-Icon=applets-screenshooter
-Terminal=false
-Type=Application
-Categories=Utility;Graphics;
-DESKTOP
+install -m644 packaging/share-l.desktop "$BUILD_DIR/usr/share/applications/share-l.desktop"
 
 # Копируем метаданные DEBIAN
 cp -r packaging/deb/DEBIAN "$BUILD_DIR/"

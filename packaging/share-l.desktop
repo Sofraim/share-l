@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Share-L
+Comment=Screen capture, file sharing and productivity tool for Linux
+Exec=/usr/bin/share-l
+Icon=applets-screenshooter
+Terminal=false
+Type=Application
+Categories=Utility;Graphics;

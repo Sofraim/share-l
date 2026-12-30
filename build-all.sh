@@ -26,22 +26,12 @@ sed -i 's|/usr/local/bin/share-l|/usr/bin/share-l|g' "$STAGE_DIR/usr/share/share
 
 cat << 'LAUNCHER' > "$STAGE_DIR/usr/bin/share-l"
 #!/usr/bin/env bash
-cd /usr/share/share-l
+cd /usr/share/share-l || exit 1
 exec /usr/bin/python3 -Es -m share_l.main "$@"
 LAUNCHER
 chmod 0755 "$STAGE_DIR/usr/bin/share-l"
 
-cat << 'DESKTOP' > "$STAGE_DIR/usr/share/applications/share-l.desktop"
-[Desktop Entry]
-Name=Share-L
-Comment=Screen capture, file sharing and productivity tool for Linux
-Exec=/usr/bin/share-l
-Icon=applets-screenshooter
-Terminal=false
-Type=Application
-Categories=Utility;Graphics;
-DESKTOP
-chmod 0644 "$STAGE_DIR/usr/share/applications/share-l.desktop"
+install -m644 packaging/share-l.desktop "$STAGE_DIR/usr/share/applications/share-l.desktop"
 
 # ==========================================
 # 2. Сборка .DEB (Debian / Ubuntu / Mint)
@@ -51,19 +41,7 @@ DEB_DIR="$WORK_DIR/deb"
 mkdir -p "$DEB_DIR/DEBIAN"
 cp -r "$STAGE_DIR/usr" "$DEB_DIR/"
 
-cat << EOF > "$DEB_DIR/DEBIAN/control"
-Package: share-l
-Version: ${NATIVE_VERSION}
-Section: utils
-Priority: optional
-Architecture: all
-Maintainer: Sofraim <sofraim@users.noreply.github.com>
-Depends: python3 (>= 3.9), python3-pyqt6, python3-keyring, zbar-tools, libnotify-bin, tesseract-ocr, tesseract-ocr-rus, tesseract-ocr-eng, wl-clipboard, xclip, xdotool, curl, ffmpeg, qrencode
-Recommends: python3-gi, gir1.2-gstreamer-1.0, gstreamer1.0-pipewire, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good
-Description: Native screen capture, OCR and productivity tool for Linux (Wayland & X11)
- Share-L is a screen capture tool inspired by ShareX, built for Linux
- with Wayland and X11 support, annotation tools, and secure RAM buffers.
-EOF
+sed "s/^Version: .*/Version: $NATIVE_VERSION/" packaging/deb/DEBIAN/control > "$DEB_DIR/DEBIAN/control"
 
 dpkg-deb --root-owner-group --build "$DEB_DIR" "$DIST_DIR/share-l_${NATIVE_VERSION}_all.deb"
 
@@ -83,6 +61,7 @@ License:        GPL-3.0-or-later
 URL:            https://github.com/Sofraim/share-l
 BuildArch:      noarch
 Requires:       python3, python3-pyqt6, python3-keyring, ffmpeg, zbar, tesseract, wl-clipboard, xclip, xdotool, curl, qrencode, libnotify
+Recommends:     python3-gobject, gstreamer1-plugins-base, gstreamer1-plugins-good, pipewire-gstreamer
 
 %description
 Share-L is a powerful screen capture tool inspired by ShareX, built for Linux
@@ -139,6 +118,10 @@ depend = curl
 depend = ffmpeg
 depend = qrencode
 depend = libnotify
+optdepend = python-gobject: GNOME ScreenCast
+optdepend = gst-plugin-pipewire: GNOME ScreenCast
+optdepend = gst-plugins-base: GNOME ScreenCast
+optdepend = gst-plugins-good: GNOME ScreenCast
 EOF
 
 (
@@ -167,6 +150,8 @@ depends=(
   'zbar' 'tesseract' 'tesseract-data-rus' 'tesseract-data-eng'
   'wl-clipboard' 'xclip' 'xdotool' 'curl' 'ffmpeg' 'qrencode' 'libnotify'
 )
+optdepends=('python-gobject: GNOME ScreenCast' 'gst-plugin-pipewire: GNOME ScreenCast'
+            'gst-plugins-base: GNOME ScreenCast' 'gst-plugins-good: GNOME ScreenCast')
 source=("git+\${url}.git#tag=v${TAG_VERSION}")
 sha256sums=('SKIP')
 
@@ -177,8 +162,9 @@ package() {
   sed -i 's|/usr/local/bin/share-l|/usr/bin/share-l|g' "\$pkgdir/usr/share/share-l/share_l/"*.py
 
   install -dm755 "\$pkgdir/usr/bin"
-  printf '#!/usr/bin/env bash\ncd /usr/share/share-l\nexec /usr/bin/python3 -Es -m share_l.main "\$@"\n' > "\$pkgdir/usr/bin/share-l"
+  printf '#!/usr/bin/env bash\ncd /usr/share/share-l || exit 1\nexec /usr/bin/python3 -Es -m share_l.main "\$@"\n' > "\$pkgdir/usr/bin/share-l"
   chmod 0755 "\$pkgdir/usr/bin/share-l"
+  install -Dm644 packaging/share-l.desktop "\$pkgdir/usr/share/applications/share-l.desktop"
 }
 EOF
 

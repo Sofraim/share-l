@@ -5,7 +5,7 @@ import sys
 import time
 from pathlib import Path
 from PyQt6.QtCore import QTimer
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QSystemTrayIcon
 from share_l.config import cfg, get_secure_runtime_dir
 from share_l.dashboard import ShareLDashboard
 
@@ -15,6 +15,7 @@ def main():
         raise SystemExit("Use scripts/test-wayland.sh")
     app = QApplication([sys.argv[0], "--daemon"])
     cfg.data.update(task_copy_image=False, task_show_notification=False, task_save_file=False, task_upload=False)
+    expect_tray = QSystemTrayIcon.isSystemTrayAvailable()
     dashboard = ShareLDashboard()
     dashboard.hide()
     start = time.monotonic()
@@ -33,7 +34,7 @@ def main():
                 )
             if completed == 60:
                 assert dashboard.active_overlay is None
-                assert dashboard.tray.contextMenu() is not None
+                assert (dashboard.tray.contextMenu() is not None) == expect_tray
                 dashboard.quit_app()
                 return
             previous = dashboard.active_overlay
