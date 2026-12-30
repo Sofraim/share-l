@@ -3,7 +3,6 @@
 import os
 import sys
 from pathlib import Path
-from .config import get_secure_temp_file
 from .logging_setup import setup_logging
 
 
@@ -11,12 +10,12 @@ def _run_silent_fullscreen():
     from PyQt6.QtGui import QPixmap
     from PyQt6.QtWidgets import QApplication
     from .backends import capture_screen_qt, notify
-    from .cast import preview
+    from .cast import preview, preview_path
     from .effects import apply_image_effects
     from .pipeline import process
 
     _app = QApplication(sys.argv)
-    tmp = get_secure_temp_file("raw_")
+    tmp = preview_path()
     try:
         if not preview(tmp, "fullscreen", capture_screen_qt, silent=True)[0]:
             raise OSError("Не удалось захватить экран")
@@ -56,7 +55,7 @@ def main():
         notify("Share-L KDE", msg)
         sys.exit(0 if ok else 1)
 
-    from .cast import preview
+    from .cast import preview, preview_path
 
     if "--fullscreen" in sys.argv:
         _run_silent_fullscreen()
@@ -68,7 +67,7 @@ def main():
             from PyQt6.QtCore import Qt
 
             app = QApplication(sys.argv)
-            tmp_file = get_secure_temp_file("raw_", "png")
+            tmp_file = preview_path()
             try:
                 ok, stream = preview(tmp_file, mode, capture_screen_qt)
                 if not ok:

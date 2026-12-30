@@ -7,7 +7,7 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 
-from PyQt6.QtCore import QEventLoop, QTimer
+from PyQt6.QtCore import QEventLoop, QSocketNotifier, QTimer
 from PyQt6.QtGui import QGuiApplication, QImage
 
 from . import backends
@@ -31,8 +31,11 @@ def use_cast():
         and os.environ.get("WAYLAND_DISPLAY")
         and not backends.is_x11_session()
         and backends.detect_desktop_environment() == "gnome"
-        and available()
     )
+
+
+def preview_path():
+    return get_secure_temp_file("raw_", "bmp" if use_cast() else "png")
 
 
 class Recording:
@@ -71,29 +74,34 @@ def preview(path, mode, capture, *, silent=False):
         return False, None
     stream = Recording(proc, args[-1])
     loop = QEventLoop()
-    timer = QTimer()
+    notifier = QSocketNotifier(proc.stdout.fileno(), QSocketNotifier.Type.Read)
     deadline = QTimer()
     ready = False
 
     def check():
         nonlocal ready
-        if proc.poll() is not None:
-            ready = not video and proc.returncode == 0
-        elif video and select.select([proc.stdout], [], [], 0)[0]:
-            ready = proc.stdout.readline().strip() == "preview"
-        else:
-            return
+        # The helper sends a line for video and closes stdout for a still.
+        notifier.setEnabled(False)
+        line = proc.stdout.readline()
+        if video and line.strip() == "preview":
+            ready = True
+        elif not line:
+            try:
+                ready = proc.wait(timeout=1) == 0 and not video
+            except subprocess.TimeoutExpired:
+                pass
         loop.quit()
 
-    timer.timeout.connect(check)
+    notifier.activated.connect(check)
     deadline.timeout.connect(loop.quit)
-    timer.start(30)
     deadline.start(110000)
     try:
         loop.exec()
+        if proc.returncode == os.EX_CONFIG:
+            return capture(path, allow_portal=not video and not silent), None
         return ready, stream if ready and video else None
     finally:
-        timer.stop()
+        notifier.setEnabled(False)
         deadline.stop()
         if not (ready and video):
             stream.close()
@@ -101,7 +109,7 @@ def preview(path, mode, capture, *, silent=False):
 
 def reopen(overlay):
     """Recording selected from a still image needs a fresh grant."""
-    path = get_secure_temp_file("raw_")
+    path = preview_path()
     try:
         ok, stream = preview(path, "record_mp4", backends.capture_screen_qt)
         if not ok or not stream:

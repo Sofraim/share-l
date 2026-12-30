@@ -32,7 +32,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import QFile, Qt, QSize, QTimer, QObject, pyqtSignal
 from PyQt6.QtGui import QPixmap, QIcon, QAction, QMovie
 from . import __version__
-from .config import cfg, get_secure_temp_file, get_secure_runtime_dir
+from .config import cfg, get_secure_runtime_dir
 from .backends import (
     bind_kde_shortcuts,
     launcher_path,
@@ -739,10 +739,10 @@ class ShareLDashboard(QMainWindow):
         overlay.destroyed.connect(release)
 
     def _do_capture(self, mode, restore_window=False):
-        tmp_file = get_secure_temp_file("raw_", "png")
-        try:
-            from .cast import preview
+        from .cast import preview, preview_path
 
+        tmp_file = preview_path()
+        try:
             ok, stream = preview(tmp_file, mode, capture_screen_qt)
             if not ok:
                 notify("Share-L Ошибка", "Не удалось получить снимок экрана.")

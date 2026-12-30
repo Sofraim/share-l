@@ -4,16 +4,21 @@ import os
 import secrets
 import select
 import signal
+import struct
 import sys
 import time
 import tempfile
 from pathlib import Path
 
-import gi
+try:
+    import gi
 
-gi.require_version("Gst", "1.0")
-from gi.repository import Gio, GLib, Gst  # noqa: E402
-from PyQt6.QtGui import QImage  # noqa: E402
+    gi.require_version("Gst", "1.0")
+    from gi.repository import Gio, GLib, Gst
+except (ImportError, ValueError):
+    if __name__ == "__main__":
+        sys.exit(os.EX_CONFIG)
+    raise
 
 SERVICE = "org.freedesktop.portal.Desktop"
 ROOT = "/org/freedesktop/portal/desktop"
@@ -164,10 +169,13 @@ def serve(source, preview, video):
         pixels = buf.extract_dup(0, buf.get_size())
         if len(pixels) != w * h * 4:
             raise RuntimeError("Unexpected pixel stride")
-        image = QImage(pixels, w, h, w * 4, QImage.Format.Format_RGB32)
-        if not image.save(preview, "PNG"):
-            raise OSError("Cannot save preview")
-        del image, pixels, buf, sample
+        # A top-down 32-bit BMP stores the BGRx frame verbatim. Only the
+        # private preview uses this format, never the user's exported file.
+        with open(preview, "xb") as output:
+            output.write(struct.pack("<2sIHHI", b"BM", 54 + len(pixels), 0, 0, 54))
+            output.write(struct.pack("<IiiHHIIiiII", 40, w, -h, 1, 32, 0, len(pixels), 0, 0, 0, 0))
+            output.write(pixels)
+        del pixels, buf, sample
         if not video:
             return
         print("preview", flush=True)
@@ -214,11 +222,16 @@ def serve(source, preview, video):
 if __name__ == "__main__":
     os.umask(0o077)
     Gst.init(None)
-    if sys.argv[1] == "--check":
-        plugins = "pipewiresrc videoconvert appsink appsrc videocrop videorate vp8enc webmmux filesink"
-        if not all(Gst.ElementFactory.find(name) for name in plugins.split()):
-            sys.exit(1)
+    # Only signal missing dependencies before contacting the portal.
+    # A denied request must never cause a second capture attempt.
+    plugins = "pipewiresrc videoconvert appsink appsrc videocrop videorate vp8enc webmmux filesink"
+    if not all(Gst.ElementFactory.find(name) for name in plugins.split()):
+        sys.exit(os.EX_CONFIG)
+    try:
         Gst.parse_launch("pipewiresrc always-copy=true keepalive-time=150")
+    except GLib.Error:
+        sys.exit(os.EX_CONFIG)
+    if sys.argv[1] == "--check":
         sys.exit(0)
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
     fd, node = open_monitor(bus)

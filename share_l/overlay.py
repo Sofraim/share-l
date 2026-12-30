@@ -126,19 +126,21 @@ class ShareLOverlay(QWidget):
         self._display_rect_tuple = (dx, dy, dw, dh)
         self.display_rect = QRect(dx, dy, dw, dh)
 
-        # Build logical display canvas with KeepAspectRatio
-        self.bg_pixmap = QPixmap(width, height)
-        self.bg_pixmap.fill(QColor(18, 19, 22) if self.is_edit_mode else Qt.GlobalColor.black)
-        scaled_for_view = self.native_pixmap.scaled(
-            dw,
-            dh,
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        bp = QPainter(self.bg_pixmap)
-        bp.drawPixmap(dx, dy, scaled_for_view)
-        bp.end()
-        self.bg_image = self.bg_pixmap.toImage()
+        # At 1:1 Qt can share the original pixels until a painter writes to them.
+        if not self.is_edit_mode and (width, height) == (self.native_pixmap.width(), self.native_pixmap.height()):
+            self.bg_pixmap = QPixmap(self.native_pixmap)
+        else:
+            self.bg_pixmap = QPixmap(width, height)
+            self.bg_pixmap.fill(QColor(18, 19, 22) if self.is_edit_mode else Qt.GlobalColor.black)
+            scaled_for_view = self.native_pixmap.scaled(
+                dw,
+                dh,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            bp = QPainter(self.bg_pixmap)
+            bp.drawPixmap(dx, dy, scaled_for_view)
+            bp.end()
 
         # Pre-render dimmed backdrop once so dragging is 60+ FPS with zero allocations
         self.dim_pixmap = QPixmap(self.bg_pixmap)
@@ -289,7 +291,7 @@ class ShareLOverlay(QWidget):
         global_rect = QRect(x + self.vd.x, y + self.vd.y, w, h)
         from . import cast
 
-        if getattr(self, "portal_recording", None) or cast.use_cast():
+        if getattr(self, "portal_recording", None) or (cast.use_cast() and cast.available()):
             px, py, pw, ph = logical_rect_to_physical_crop(
                 (target.x(), target.y(), target.width(), target.height()),
                 (self.width(), self.height()),
