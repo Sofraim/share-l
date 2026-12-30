@@ -199,6 +199,9 @@ class RecordControlBar(QWidget):
             self.move(event.globalPosition().toPoint() - self.drag_pos)
 
     def update_timer_ui(self):
+        if self.backend_type == "portal" and self.proc.poll() is not None:
+            self.stop_recording()
+            return
         elapsed = int(time.time() - self.start_time)
         mins, secs = divmod(elapsed, 60)
         badge = "🎞 GIF" if self.fmt == "gif" else "🎥 MP4"
@@ -225,6 +228,21 @@ class RecordControlBar(QWidget):
         h = max(16, self.capture_rect.height() & ~1)
         fps = int(cfg.get("gif_fps") or 15) if self.fmt == "gif" else int(cfg.get("video_fps") or 30)
         env = get_wayland_env()
+        stream = getattr(self, "portal_recording", None)
+        if stream:
+            self.proc = stream.proc
+            self.raw_video_path = stream.path
+            self.backend_type = "portal"
+            try:
+                stream.start(self.portal_rect, fps)
+            except (OSError, ValueError):
+                notify("Share-L", "Не удалось запустить запись. Выберите монитор заново.")
+                self.cancel_recording()
+                return
+            self.start_optional_audio(env)
+            self.start_time = time.time()
+            self.ui_timer.start(500)
+            return
 
         if "WAYLAND_DISPLAY" in env:
             tmp_webm = get_secure_temp_file("rec_gnome_", "webm")
@@ -356,6 +374,8 @@ class RecordControlBar(QWidget):
         terminate_process_safely(self.proc, sig=stop_signal, timeout_sec=6.0)
         terminate_process_safely(self.audio_proc, sig=signal.SIGINT, timeout_sec=4.0)
 
+        if getattr(self, "backend_type", None) == "portal" and self.proc.returncode != 0:
+            raise OSError("ScreenCast interrupted")
         time.sleep(0.3)
         if not self.raw_video_path or os.path.getsize(self.raw_video_path) < 200 or cancel.is_set():
             raise OSError("Missing or incomplete recording")

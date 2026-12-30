@@ -24,17 +24,22 @@ def report():
     if bus.isConnected():
         tray = bus.interface().isServiceRegistered("org.kde.StatusNotifierWatcher")
         print("Трей StatusNotifier:", "есть" if tray.value() else "не обнаружен")
-        msg = QDBusMessage.createMethodCall(SERVICE, DESKTOP, "org.freedesktop.DBus.Properties", "Get")
-        msg.setArguments(["org.freedesktop.portal.Screenshot", "version"])
-        reply = bus.call(msg, timeout=2000)
-        if reply.type() == QDBusMessage.MessageType.ReplyMessage and reply.arguments():
-            print("Портал Screenshot: версия", reply.arguments()[0])
-        else:
-            print("Портал Screenshot: недоступен")
+        for interface in ("Screenshot", "ScreenCast"):
+            msg = QDBusMessage.createMethodCall(SERVICE, DESKTOP, "org.freedesktop.DBus.Properties", "Get")
+            msg.setArguments(["org.freedesktop.portal." + interface, "version"])
+            reply = bus.call(msg, timeout=2000)
+            if reply.type() == QDBusMessage.MessageType.ReplyMessage and reply.arguments():
+                print(f"Портал {interface}: версия", reply.arguments()[0])
+            else:
+                print(f"Портал {interface}: недоступен")
     else:
         print("Трей и портал: нет соединения с D-Bus")
     if not x11:
-        print("Портал требует согласия и сохранения, недоступен в приватном режиме и для --fullscreen.")
+        if desktop == "gnome":
+            from .cast import available
+
+            print("Модули ScreenCast:", "найдены, выбор монитора через GNOME" if available() else "недоступны")
+        print("Портал Screenshot требует согласия и сохранения, недоступен в приватном режиме и для --fullscreen.")
         print("Подсветка окон через xdotool отключена на Wayland.")
     print("Горячие клавиши:", "настройки GNOME" if desktop == "gnome" else "настройки рабочего стола")
     for group, names in (("Видео", ["ffmpeg", "ffprobe"]), ("OCR", ["tesseract"]),

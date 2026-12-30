@@ -276,7 +276,10 @@ class ShareLOverlay(QWidget):
 
             QMessageBox.warning(self, "Share-L", "Для записи включите сохранение или загрузку.")
             return
-        target = self.selection if not self.selection.isNull() and self.selection.width() >= 16 else self.display_rect
+        target = self.display_rect if self.selection.isNull() else self.selection
+        if min(target.width(), target.height()) < 16:
+            notify("Share-L", "Выберите область не меньше 16×16.")
+            return
         x, y, w, h = logical_rect_to_physical_crop(
             (target.x(), target.y(), target.width(), target.height()),
             (self.width(), self.height()),
@@ -284,9 +287,27 @@ class ShareLOverlay(QWidget):
             display_rect=self._display_rect_tuple,
         )
         global_rect = QRect(x + self.vd.x, y + self.vd.y, w, h)
+        from . import cast
+
+        if getattr(self, "portal_recording", None) or cast.use_cast():
+            px, py, pw, ph = logical_rect_to_physical_crop(
+                (target.x(), target.y(), target.width(), target.height()),
+                (self.width(), self.height()),
+                (self.native_image.width(), self.native_image.height()),
+                display_rect=self._display_rect_tuple,
+            )
+            if min(pw, ph) < 16:
+                notify("Share-L", "Выберите область не меньше 16×16.")
+                return
+            if not getattr(self, "portal_recording", None) and not cast.reopen(self):
+                notify("Share-L", "Для записи выберите тот же монитор.")
+                return
         self.hide()
         self.recording = True
         self.rec_bar = RecordControlBar(global_rect, fmt=fmt, virtual_desktop=self.vd)
+        if getattr(self, "portal_recording", None):
+            self.rec_bar.portal_recording = self.portal_recording
+            self.rec_bar.portal_rect = (px, py, pw & ~1, ph & ~1)
         self.rec_bar.recording_finished.connect(self.capture_completed.emit)
         self.rec_bar.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.rec_bar.destroyed.connect(lambda: setattr(self, "recording", False))

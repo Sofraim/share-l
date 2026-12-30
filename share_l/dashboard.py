@@ -724,12 +724,17 @@ class ShareLDashboard(QMainWindow):
     def _do_capture(self, mode, restore_window=False):
         tmp_file = get_secure_temp_file("raw_", "png")
         try:
-            if not capture_screen_qt(tmp_file, allow_portal=not mode.startswith("record_")):
+            from .cast import preview
+
+            ok, stream = preview(tmp_file, mode, capture_screen_qt)
+            if not ok:
                 notify("Share-L Ошибка", "Не удалось получить снимок экрана.")
                 if restore_window:
                     self.show_window()
                 return
             self._track_overlay(ShareLOverlay(tmp_file, mode="region" if mode == "fullscreen" else mode))
+            if stream:
+                stream.attach(self.active_overlay)
         finally:
             Path(tmp_file).unlink(missing_ok=True)
         overlay = self.active_overlay

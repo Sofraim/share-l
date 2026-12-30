@@ -1,0 +1,173 @@
+"""One user-selected monitor via ScreenCast. Runs outside the Qt event loop."""
+
+import os
+import secrets
+import select
+import signal
+import sys
+import time
+
+import gi
+
+gi.require_version("Gst", "1.0")
+from gi.repository import Gio, GLib, Gst  # noqa: E402
+from PyQt6.QtGui import QImage  # noqa: E402
+
+SERVICE = "org.freedesktop.portal.Desktop"
+ROOT = "/org/freedesktop/portal/desktop"
+CAST = "org.freedesktop.portal.ScreenCast"
+V = GLib.Variant
+
+
+def request(bus, method, signature, args, options):
+    token = "sharel_" + secrets.token_hex(12)
+    sender = bus.get_unique_name()[1:].replace(".", "_")
+    path = f"{ROOT}/request/{sender}/{token}"
+    loop = GLib.MainLoop()
+    result = []
+
+    def response(_bus, _sender, _path, _iface, _name, params):
+        result.extend(params.unpack())
+        loop.quit()
+
+    sub = bus.signal_subscribe(
+        SERVICE, "org.freedesktop.portal.Request", "Response", path, None, Gio.DBusSignalFlags.NONE, response
+    )
+    try:
+        options["handle_token"] = V("s", token)
+        reply = bus.call_sync(SERVICE, ROOT, CAST, method, V(signature, (*args, options)), None, 0, 5000, None)
+        if reply.unpack()[0] != path:
+            raise RuntimeError("Unexpected portal handle")
+        timer = GLib.timeout_add_seconds(90, loop.quit)
+        loop.run()
+        if result:
+            GLib.source_remove(timer)
+        if not result or result[0] != 0:
+            raise RuntimeError("Screen sharing cancelled or denied")
+        return result[1]
+    finally:
+        bus.signal_unsubscribe(sub)
+
+
+def open_monitor(bus):
+    session = request(
+        bus, "CreateSession", "(a{sv})", (), {"session_handle_token": V("s", "sharel_" + secrets.token_hex(12))}
+    )["session_handle"]
+    request(bus, "SelectSources", "(oa{sv})", (session,), {"types": V("u", 1), "multiple": V("b", False)})
+    streams = request(bus, "Start", "(osa{sv})", (session, ""), {})["streams"]
+    if len(streams) != 1:
+        raise RuntimeError("Expected one monitor")
+    reply, fds = bus.call_with_unix_fd_list_sync(
+        SERVICE, ROOT, CAST, "OpenPipeWireRemote", V("(oa{sv})", (session, {})), None, 0, 5000, None, None
+    )
+    return fds.get(reply.unpack()[0]), streams[0][0]
+
+
+def writer(caps, rect, fps, path):
+    info = caps.get_structure(0)
+    width, height = info.get_value("width"), info.get_value("height")
+    x, y, w, h = rect
+    if not (0 <= x < x + w <= width and 0 <= y < y + h <= height and 1 <= fps <= 120):
+        raise ValueError("Invalid capture geometry")
+    pipeline = Gst.parse_launch(
+        "appsrc name=input is-live=true format=time do-timestamp=true block=true ! "
+        f"videocrop left={x} top={y} right={width - x - w} bottom={height - y - h} ! "
+        f"videorate ! video/x-raw,framerate={fps}/1 ! videoconvert ! video/x-raw,format=I420 ! "
+        "vp8enc deadline=1 cpu-used=8 threads=3 target-bitrate=0 ! webmmux ! filesink name=output"
+    )
+    pipeline.get_by_name("output").set_property("location", path)
+    src = pipeline.get_by_name("input")
+    src.set_property("caps", caps)
+    if pipeline.set_state(Gst.State.PLAYING) == Gst.StateChangeReturn.FAILURE:
+        pipeline.set_state(Gst.State.NULL)
+        raise RuntimeError("Cannot start encoder")
+    return pipeline, src
+
+
+def serve(source, preview, video):
+    pipeline = Gst.parse_launch(
+        source + " ! videoconvert ! video/x-raw,format=BGRx ! appsink name=frames sync=false max-buffers=1 drop=true"
+    )
+    sink = pipeline.get_by_name("frames")
+    encoder = None
+    stopping = False
+
+    def stop(*_):
+        nonlocal stopping
+        stopping = True
+
+    try:
+        pipeline.set_state(Gst.State.PLAYING)
+        sample = sink.emit("try-pull-sample", 8 * Gst.SECOND)
+        if not sample:
+            raise RuntimeError("No preview frame")
+        caps = sample.get_caps()
+        s = caps.get_structure(0)
+        w, h = s.get_value("width"), s.get_value("height")
+        buf = sample.get_buffer()
+        pixels = buf.extract_dup(0, buf.get_size())
+        if len(pixels) != w * h * 4:
+            raise RuntimeError("Unexpected pixel stride")
+        image = QImage(pixels, w, h, w * 4, QImage.Format.Format_RGB32)
+        if not image.save(preview, "PNG"):
+            raise OSError("Cannot save preview")
+        del image, pixels, buf, sample
+        if not video:
+            return
+        print("preview", flush=True)
+        deadline = time.monotonic() + 120
+        while not select.select([sys.stdin], [], [], 0.25)[0]:
+            if sink.get_property("eos") or time.monotonic() > deadline:
+                return
+        command = sys.stdin.readline()
+        if not command:
+            return
+        x, y, width, height, fps = map(int, command.split())
+        # Discard the pending frame showing the selection overlay.
+        sink.emit("try-pull-sample", 0)
+        encoder, src = writer(caps, (x, y, width, height), fps, video)
+        signal.signal(signal.SIGTERM, stop)
+        started = False
+        last = time.monotonic()
+        while not stopping and not select.select([sys.stdin], [], [], 0)[0]:
+            sample = sink.emit("try-pull-sample", Gst.SECOND // 5)
+            if not sample:
+                if sink.get_property("eos") or time.monotonic() - last > 5:
+                    break
+                continue
+            if not sample.get_caps().is_equal(caps):
+                break
+            last = time.monotonic()
+            frame = sample.get_buffer().copy_deep()
+            frame.pts = frame.dts = Gst.CLOCK_TIME_NONE
+            if src.emit("push-buffer", frame) != Gst.FlowReturn.OK:
+                break
+            if not started:
+                print("recording", flush=True)
+                started = True
+        src.emit("end-of-stream")
+        msg = encoder.get_bus().timed_pop_filtered(4 * Gst.SECOND, Gst.MessageType.EOS | Gst.MessageType.ERROR)
+        if not started or not msg or msg.type != Gst.MessageType.EOS:
+            raise RuntimeError("Recording was interrupted")
+    finally:
+        pipeline.set_state(Gst.State.NULL)
+        if encoder:
+            encoder.set_state(Gst.State.NULL)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    Gst.init(None)
+    if sys.argv[1] == "--check":
+        plugins = "pipewiresrc videoconvert appsink appsrc videocrop videorate vp8enc webmmux filesink"
+        if not all(Gst.ElementFactory.find(name) for name in plugins.split()):
+            sys.exit(1)
+        Gst.parse_launch("pipewiresrc always-copy=true keepalive-time=150")
+        sys.exit(0)
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    fd, node = open_monitor(bus)
+    serve(
+        f"pipewiresrc fd={fd} path={node} always-copy=true keepalive-time=150",
+        sys.argv[1],
+        sys.argv[2] if len(sys.argv) > 2 else None,
+    )

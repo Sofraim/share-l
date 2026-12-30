@@ -11,13 +11,14 @@ def _run_silent_fullscreen():
     from PyQt6.QtGui import QPixmap
     from PyQt6.QtWidgets import QApplication
     from .backends import capture_screen_qt, notify
+    from .cast import preview
     from .effects import apply_image_effects
     from .pipeline import process
 
     _app = QApplication(sys.argv)
     tmp = get_secure_temp_file("raw_")
     try:
-        if not capture_screen_qt(tmp, allow_portal=False):
+        if not preview(tmp, "fullscreen", capture_screen_qt, silent=True)[0]:
             raise OSError("Не удалось захватить экран")
         image = apply_image_effects(QPixmap(tmp)).toImage()
         _, ok = process(image, interactive=False)
@@ -49,6 +50,8 @@ def main():
         notify("Share-L KDE", msg)
         sys.exit(0 if ok else 1)
 
+    from .cast import preview
+
     if "--fullscreen" in sys.argv:
         _run_silent_fullscreen()
 
@@ -61,10 +64,13 @@ def main():
             app = QApplication(sys.argv)
             tmp_file = get_secure_temp_file("raw_", "png")
             try:
-                if not capture_screen_qt(tmp_file, allow_portal=mode == "region"):
+                ok, stream = preview(tmp_file, mode, capture_screen_qt)
+                if not ok:
                     notify("Share-L", "Не удалось захватить экран.")
                     sys.exit(1)
                 ov = ShareLOverlay(tmp_file, mode=mode)
+                if stream:
+                    stream.attach(ov)
             finally:
                 Path(tmp_file).unlink(missing_ok=True)
             app.setQuitOnLastWindowClosed(False)
