@@ -29,7 +29,7 @@ from PyQt6.QtWidgets import (
     QStyle,
     QSplitter,
 )
-from PyQt6.QtCore import Qt, QSize, QTimer, QObject, pyqtSignal
+from PyQt6.QtCore import QFile, Qt, QSize, QTimer, QObject, pyqtSignal
 from PyQt6.QtGui import QPixmap, QIcon, QAction, QMovie
 from . import __version__
 from .config import cfg, get_secure_temp_file, get_secure_runtime_dir
@@ -159,6 +159,9 @@ class ShareLDashboard(QMainWindow):
         btn_open_dir = QPushButton("📂 Открыть папку файлов")
         btn_open_dir.clicked.connect(self.open_screenshots_folder)
         sb_layout.addWidget(btn_open_dir)
+        quit_button = QPushButton("Выход")
+        quit_button.clicked.connect(self.quit_app)
+        sb_layout.addWidget(quit_button)
 
         root_layout.addWidget(sidebar)
 
@@ -179,7 +182,10 @@ class ShareLDashboard(QMainWindow):
     def closeEvent(self, event):
         if not self.force_quit:
             event.ignore()
-            self.hide()
+            if QSystemTrayIcon.isSystemTrayAvailable():
+                self.hide()
+            else:
+                self.showMinimized()
         else:
             event.accept()
 
@@ -641,7 +647,9 @@ class ShareLDashboard(QMainWindow):
         self.tray.setIcon(icon)
         self.setWindowIcon(icon)
 
-        menu = QMenu()
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        menu = QMenu(self)
         act_reg = QAction("📸 Захват области (Print)", self)
         act_reg.triggered.connect(lambda: self.trigger_capture("region", 0))
         act_full = QAction("🖥 Весь экран (Alt+Print)", self)
@@ -727,7 +735,15 @@ class ShareLDashboard(QMainWindow):
             self._track_overlay(ShareLOverlay(tmp_file, mode="region" if mode == "fullscreen" else mode))
         finally:
             Path(tmp_file).unlink(missing_ok=True)
-        self.active_overlay.capture_completed.connect(lambda fp: self.on_capture_done(fp, restore_window))
+        overlay = self.active_overlay
+        if restore_window:
+            # Escape closes the overlay without emitting capture_completed.
+            def restore_after_cancel():
+                if not self.force_quit and self.active_overlay is None and not self.isVisible():
+                    self.show_window()
+
+            overlay.destroyed.connect(restore_after_cancel)
+        overlay.capture_completed.connect(lambda fp: self.on_capture_done(fp, restore_window))
         if mode == "fullscreen":
             self.active_overlay.selection = self.active_overlay.display_rect
             self.active_overlay.execute_after_capture_tasks()
@@ -867,6 +883,16 @@ class ShareLDashboard(QMainWindow):
 
     def delete_current(self):
         fp = self.current_file()
-        if fp and os.path.exists(fp):
-            os.remove(fp)
-            self.load_history()
+        if not fp or not os.path.isfile(fp):
+            return
+        answer = QMessageBox.question(
+            self, "Share-L", f"Переместить файл в корзину?\n{fp}",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        moved, _ = QFile.moveToTrash(fp)
+        if not moved:
+            QMessageBox.warning(self, "Share-L", "Корзина недоступна. Файл не удалён.")
+            return
+        self.load_history()
