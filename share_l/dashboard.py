@@ -585,13 +585,11 @@ class ShareLDashboard(QMainWindow):
             reserved = {key.lower() for _, _, _, key in bindings}
             reserved.update(("<shift><ctrl>print", "<primary><shift>print", "<shift><primary>print"))
             changes = {}
-            released = set()
             for action in ("show-screenshot-ui", "screenshot", "screenshot-window", "show-screen-recording-ui"):
                 current = read_list(shell, action)
                 keep = [key for key in current if key.lower() not in reserved]
                 if keep != current:
                     changes[action] = keep
-                    released.update(key.lower() for key in current if key not in keep)
 
             def write(target, key, value):
                 subprocess.run(["gsettings", "set", target, key, value], check=True, timeout=5)
@@ -604,7 +602,7 @@ class ShareLDashboard(QMainWindow):
                 write(target, "name", name)
                 write(target, "command", cmd)
                 # Re-register previously shadowed shortcuts even when their value is unchanged.
-                if path in cur_list and key.lower() in released:
+                if path in cur_list:
                     write(target, "binding", "''")
                 write(target, "binding", key)
                 if path not in cur_list:

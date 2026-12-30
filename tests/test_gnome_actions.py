@@ -55,3 +55,17 @@ def test_release_only_conflicting_shell_shortcuts(monkeypatch):
         "screenshot-window": "['<Super>w']",
     }
     assert [a[4] for a in writes if a[3] == "binding" and a[2].endswith("share-l-video/")] == ["''", "<Shift>Print"]
+
+
+def test_rebind_print_after_shell_conflict_already_cleared(monkeypatch):
+    path = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/share-l-region/"
+    writes = []
+
+    def read(args, **kwargs):
+        return str([path]) if args[3] == "custom-keybindings" else "@as []"
+
+    monkeypatch.setattr(dashboard.subprocess, "check_output", read)
+    monkeypatch.setattr(dashboard.subprocess, "run", lambda args, **kw: writes.append(args))
+    dashboard.ShareLDashboard.bind_gnome_hotkey(None, silent=True)
+    assert [a[4] for a in writes if a[3] == "binding" and a[2].endswith(path)] == ["''", "Print"]
+    assert not any(a[2] == "org.gnome.shell.keybindings" for a in writes)
