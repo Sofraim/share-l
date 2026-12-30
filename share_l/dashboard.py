@@ -72,6 +72,7 @@ class ShareLDashboard(QMainWindow):
         self.force_quit = False
         self.current_movie = None
         self._last_trigger_ts = 0.0
+        self._capture_pending = False
 
         QApplication.instance().setQuitOnLastWindowClosed(False)
 
@@ -562,11 +563,6 @@ class ShareLDashboard(QMainWindow):
 
     def bind_gnome_hotkey(self, silent=False):
         try:
-            subprocess.run(
-                ["gsettings", "set", "org.gnome.shell.keybindings", "show-screenshot-ui", "[]"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
             schema = "org.gnome.settings-daemon.plugins.media-keys"
             base = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings"
             bin_path = launcher_path()
@@ -577,36 +573,29 @@ class ShareLDashboard(QMainWindow):
                 (f"{base}/share-l-gui/", "Share-L Dashboard", bin_path, "<Ctrl><Shift>Print"),
             ]
 
-            cur_raw = subprocess.check_output(["gsettings", "get", schema, "custom-keybindings"], text=True).strip()
+            cur_raw = subprocess.check_output(["gsettings", "get", schema, "custom-keybindings"], text=True, timeout=5).strip()
 
-            if cur_raw.startswith("@as"):
-                cur_list = []
-            else:
-                try:
-                    cur_list = list(ast.literal_eval(cur_raw))
-                except (ValueError, SyntaxError) as exc:
-                    log.warning("Failed to parse gsettings custom-keybindings: %s", exc)
-                    cur_list = []
+            cur_list = [] if cur_raw == "@as []" else ast.literal_eval(cur_raw)
+            if not isinstance(cur_list, list) or not all(isinstance(path, str) for path in cur_list):
+                raise ValueError("Неизвестный формат списка сочетаний GNOME")
 
-            for path, _, _, _ in bindings:
+            def write(target, key, value):
+                subprocess.run(["gsettings", "set", target, key, value], check=True, timeout=5)
+
+            for path, name, cmd, key in bindings:
+                target = f"{schema}.custom-keybinding:{path}"
+                write(target, "name", name)
+                write(target, "command", cmd)
+                write(target, "binding", key)
                 if path not in cur_list:
                     cur_list.append(path)
 
-            subprocess.run(
-                ["gsettings", "set", schema, "custom-keybindings", str(cur_list)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-
-            for path, name, cmd, key in bindings:
-                s = f"{schema}.custom-keybinding:{path}"
-                subprocess.run(["gsettings", "set", s, "name", name])
-                subprocess.run(["gsettings", "set", s, "command", cmd])
-                subprocess.run(["gsettings", "set", s, "binding", key])
+            write(schema, "custom-keybindings", str(cur_list))
+            write("org.gnome.shell.keybindings", "show-screenshot-ui", "[]")
 
             if not silent:
                 notify("Share-L", "Горячие клавиши Print и Alt+Print обновлены!")
-        except (subprocess.SubprocessError, OSError) as exc:
+        except (subprocess.SubprocessError, OSError, ValueError, SyntaxError) as exc:
             log.warning("Failed to bind GNOME hotkeys: %s", exc)
             if not silent:
                 notify("Share-L", f"Ошибка привязки: {exc}")
@@ -699,7 +688,7 @@ class ShareLDashboard(QMainWindow):
 
     def trigger_capture(self, mode="region", delay=0):
         now = time.monotonic()
-        if now - self._last_trigger_ts < 0.8:
+        if self._capture_pending or now - self._last_trigger_ts < 0.8:
             return
         if QApplication.activeModalWidget():
             return
@@ -710,7 +699,15 @@ class ShareLDashboard(QMainWindow):
         self._last_trigger_ts = now
         was_visible = self.isVisible()
         self.hide()
-        QTimer.singleShot(250 + delay * 1000, lambda: self._do_capture(mode, was_visible))
+        self._capture_pending = True
+
+        def capture():
+            try:
+                self._do_capture(mode, was_visible)
+            finally:
+                self._capture_pending = False
+
+        QTimer.singleShot(250 + delay * 1000, capture)
 
     def _track_overlay(self, overlay):
         self.active_overlay = overlay
