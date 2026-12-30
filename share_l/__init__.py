@@ -1,3 +1,3 @@
 """Share-L package metadata."""
 
-__version__ = "1.3.0rc3"
+__version__ = "1.3.0rc4"
