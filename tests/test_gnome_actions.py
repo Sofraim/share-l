@@ -35,3 +35,23 @@ def test_delayed_capture_cannot_be_queued_twice(qapp, monkeypatch):
     assert len(timers) == 1
     timers[0]()
     assert not win._capture_pending
+
+
+def test_release_only_conflicting_shell_shortcuts(monkeypatch):
+    values = {
+        "custom-keybindings": "['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/share-l-video/']",
+        "show-screenshot-ui": "['Print', '<Super>s']",
+        "screenshot": "['<Shift>Print']",
+        "screenshot-window": "['<Alt>Print', '<Super>w']",
+        "show-screen-recording-ui": "['<Ctrl><Shift><Alt>R']",
+    }
+    writes = []
+    monkeypatch.setattr(dashboard.subprocess, "check_output", lambda args, **kw: values[args[3]])
+    monkeypatch.setattr(dashboard.subprocess, "run", lambda args, **kw: writes.append(args))
+    dashboard.ShareLDashboard.bind_gnome_hotkey(None, silent=True)
+    assert {a[3]: a[4] for a in writes if a[2] == "org.gnome.shell.keybindings"} == {
+        "show-screenshot-ui": "['<Super>s']",
+        "screenshot": "[]",
+        "screenshot-window": "['<Super>w']",
+    }
+    assert [a[4] for a in writes if a[3] == "binding" and a[2].endswith("share-l-video/")] == ["''", "<Shift>Print"]

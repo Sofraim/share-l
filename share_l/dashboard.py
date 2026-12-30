@@ -573,28 +573,47 @@ class ShareLDashboard(QMainWindow):
                 (f"{base}/share-l-gui/", "Share-L Dashboard", bin_path, "<Ctrl><Shift>Print"),
             ]
 
-            cur_raw = subprocess.check_output(["gsettings", "get", schema, "custom-keybindings"], text=True, timeout=5).strip()
+            def read_list(target, key):
+                raw = subprocess.check_output(["gsettings", "get", target, key], text=True, timeout=5).strip()
+                values = [] if raw == "@as []" else ast.literal_eval(raw)
+                if not isinstance(values, list) or not all(isinstance(item, str) for item in values):
+                    raise ValueError("Неизвестный формат списка сочетаний GNOME")
+                return values
 
-            cur_list = [] if cur_raw == "@as []" else ast.literal_eval(cur_raw)
-            if not isinstance(cur_list, list) or not all(isinstance(path, str) for path in cur_list):
-                raise ValueError("Неизвестный формат списка сочетаний GNOME")
+            cur_list = read_list(schema, "custom-keybindings")
+            shell = "org.gnome.shell.keybindings"
+            reserved = {key.lower() for _, _, _, key in bindings}
+            reserved.update(("<shift><ctrl>print", "<primary><shift>print", "<shift><primary>print"))
+            changes = {}
+            released = set()
+            for action in ("show-screenshot-ui", "screenshot", "screenshot-window", "show-screen-recording-ui"):
+                current = read_list(shell, action)
+                keep = [key for key in current if key.lower() not in reserved]
+                if keep != current:
+                    changes[action] = keep
+                    released.update(key.lower() for key in current if key not in keep)
 
             def write(target, key, value):
                 subprocess.run(["gsettings", "set", target, key, value], check=True, timeout=5)
+
+            for action, keep in changes.items():
+                write(shell, action, str(keep))
 
             for path, name, cmd, key in bindings:
                 target = f"{schema}.custom-keybinding:{path}"
                 write(target, "name", name)
                 write(target, "command", cmd)
+                # Re-register previously shadowed shortcuts even when their value is unchanged.
+                if path in cur_list and key.lower() in released:
+                    write(target, "binding", "''")
                 write(target, "binding", key)
                 if path not in cur_list:
                     cur_list.append(path)
 
             write(schema, "custom-keybindings", str(cur_list))
-            write("org.gnome.shell.keybindings", "show-screenshot-ui", "[]")
 
             if not silent:
-                notify("Share-L", "Горячие клавиши Print и Alt+Print обновлены!")
+                notify("Share-L", "Назначены Print, Alt+Print, Shift+Print и Ctrl+Shift+Print.")
         except (subprocess.SubprocessError, OSError, ValueError, SyntaxError) as exc:
             log.warning("Failed to bind GNOME hotkeys: %s", exc)
             if not silent:
