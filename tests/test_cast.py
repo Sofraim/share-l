@@ -11,7 +11,8 @@ from PyQt6.QtGui import QImage
 SOURCE = """
 import os, sys
 os.umask(0o077)
-from share_l.cast_helper import serve, Gst
+from share_l.cast_helper import serve, Gst, capture_paths
+sys.argv[1:] = capture_paths(sys.argv[1:])
 Gst.init(None)
 serve('videotestsrc is-live=true pattern=smpte ! video/x-raw,width=320,height=180,framerate=15/1',
       sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else None)
@@ -19,8 +20,9 @@ serve('videotestsrc is-live=true pattern=smpte ! video/x-raw,width=320,height=18
 
 
 @pytest.mark.parametrize("mode", ["still", "cancel", "record"])
-def test_record_chosen_region(tmp_path, monkeypatch, qapp, mode):
-    from share_l import cast
+@pytest.mark.parametrize("early", [True, False])
+def test_record_chosen_region(tmp_path, monkeypatch, qapp, mode, early):
+    from share_l import cast, preload
 
     pytest.importorskip("gi")
     if not shutil.which("ffprobe"):
@@ -44,7 +46,13 @@ def test_record_chosen_region(tmp_path, monkeypatch, qapp, mode):
 
     monkeypatch.setattr(cast, "use_cast", lambda: True)
     monkeypatch.setattr(cast, "get_secure_temp_file", lambda *_: str(video))
-    ok, recording = cast.preview(str(bmp), "fullscreen" if mode == "still" else "record_mp4", None)
+    monkeypatch.setenv("XDG_CURRENT_DESKTOP", "GNOME")
+    monkeypatch.setenv("WAYLAND_DISPLAY", "test")
+    monkeypatch.setattr(preload, "HELPER", cast.HELPER)
+    prepared = preload.prepare() if early else None
+    if early:
+        assert prepared is not None
+    ok, recording = cast.preview(str(bmp), "fullscreen" if mode == "still" else "record_mp4", None, prepared=prepared)
     assert ok
     if mode == "still":
         assert recording is None
@@ -118,3 +126,18 @@ def test_native_canvas_shares_pixels_without_dimming_original(qapp):
     ShareLOverlay._fit_canvas(overlay, 160, 100)
     assert overlay.bg_pixmap.width() == 160
     assert overlay.bg_pixmap.toImage().pixelColor(10, 0).name() == "#000000"
+
+
+def test_prepared_helper_exits_without_portal_when_parent_closes(tmp_path):
+    from share_l.preload import HELPER
+
+    result = subprocess.run(
+        [*HELPER, "--prepare"],
+        input=b"",
+        timeout=6,
+        env=dict(os.environ, HOME=str(tmp_path), DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent"),
+    )
+    if result.returncode == os.EX_CONFIG:
+        pytest.skip("GStreamer unavailable")
+    assert result.returncode == 0
+    assert not (tmp_path / ".config/share-l/monitor.token").exists()

@@ -2,11 +2,10 @@
 
 import os
 import sys
-from pathlib import Path
-from .logging_setup import setup_logging
 
 
-def _run_silent_fullscreen():
+def _run_silent_fullscreen(prepared):
+    from pathlib import Path
     from PyQt6.QtGui import QPixmap
     from PyQt6.QtWidgets import QApplication
     from .backends import capture_screen_qt, notify
@@ -17,7 +16,7 @@ def _run_silent_fullscreen():
     _app = QApplication(sys.argv)
     tmp = preview_path()
     try:
-        if not preview(tmp, "fullscreen", capture_screen_qt, silent=True)[0]:
+        if not preview(tmp, "fullscreen", capture_screen_qt, silent=True, prepared=prepared)[0]:
             raise OSError("Не удалось захватить экран")
         image = apply_image_effects(QPixmap(tmp)).toImage()
         _, ok = process(image, interactive=False)
@@ -45,6 +44,14 @@ def main():
         report()
         return
 
+    prepared = None
+    if "--bind-kde" not in sys.argv and any(f in sys.argv for f in ("--region", "--fullscreen", "--video", "--gif")):
+        from .preload import prepare
+
+        prepared = prepare()
+
+    from pathlib import Path
+    from .logging_setup import setup_logging
     from .backends import bind_kde_shortcuts, capture_screen_qt, notify
 
     setup_logging(notify_callback=lambda title, body: notify(title, body))
@@ -58,7 +65,7 @@ def main():
     from .cast import preview, preview_path
 
     if "--fullscreen" in sys.argv:
-        _run_silent_fullscreen()
+        _run_silent_fullscreen(prepared)
 
     for flag, mode in (("--region", "region"), ("--video", "record_mp4"), ("--gif", "record_gif")):
         if flag in sys.argv:
@@ -69,7 +76,7 @@ def main():
             app = QApplication(sys.argv)
             tmp_file = preview_path()
             try:
-                ok, stream = preview(tmp_file, mode, capture_screen_qt)
+                ok, stream = preview(tmp_file, mode, capture_screen_qt, prepared=prepared)
                 if not ok:
                     notify("Share-L", "Не удалось захватить экран.")
                     sys.exit(1)

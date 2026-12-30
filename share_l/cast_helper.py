@@ -1,7 +1,6 @@
 """One user-selected monitor via ScreenCast. Runs outside the Qt event loop."""
 
 import os
-import secrets
 import select
 import signal
 import struct
@@ -27,7 +26,7 @@ V = GLib.Variant
 
 
 def request(bus, method, signature, args, options):
-    token = "sharel_" + secrets.token_hex(12)
+    token = "sharel_" + os.urandom(12).hex()
     sender = bus.get_unique_name()[1:].replace(".", "_")
     path = f"{ROOT}/request/{sender}/{token}"
     loop = GLib.MainLoop()
@@ -102,7 +101,7 @@ def save_token(token):
 
 def open_monitor(bus):
     session = request(
-        bus, "CreateSession", "(a{sv})", (), {"session_handle_token": V("s", "sharel_" + secrets.token_hex(12))}
+        bus, "CreateSession", "(a{sv})", (), {"session_handle_token": V("s", "sharel_" + os.urandom(12).hex())}
     )["session_handle"]
     options = {"types": V("u", 1), "multiple": V("b", False)}
     persist = supports_restore(bus)
@@ -219,6 +218,21 @@ def serve(source, preview, video):
             encoder.set_state(Gst.State.NULL)
 
 
+def capture_paths(args):
+    if args != ["--prepare"]:
+        return args
+    import json
+
+    # No portal connection, token access or capture until Qt confirms the request.
+    line = sys.stdin.readline()
+    if not line:
+        sys.exit(0)
+    paths = json.loads(line)
+    if not isinstance(paths, list) or len(paths) not in (1, 2) or not all(isinstance(p, str) and p for p in paths):
+        raise ValueError("Invalid capture paths")
+    return paths
+
+
 if __name__ == "__main__":
     os.umask(0o077)
     Gst.init(None)
@@ -233,6 +247,7 @@ if __name__ == "__main__":
         sys.exit(os.EX_CONFIG)
     if sys.argv[1] == "--check":
         sys.exit(0)
+    sys.argv[1:] = capture_paths(sys.argv[1:])
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
     fd, node = open_monitor(bus)
     serve(

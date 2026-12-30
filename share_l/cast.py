@@ -3,7 +3,6 @@
 import os
 import select
 import subprocess
-import sys
 from functools import lru_cache
 from pathlib import Path
 
@@ -12,8 +11,7 @@ from PyQt6.QtGui import QGuiApplication, QImage
 
 from . import backends
 from .config import get_secure_temp_file
-
-HELPER = (sys.executable, "-I", str(Path(__file__).with_name("cast_helper.py")))
+from .preload import HELPER
 
 
 @lru_cache(maxsize=1)
@@ -51,7 +49,10 @@ class Recording:
         if self.proc.poll() is None:
             self.proc.kill()
             self.proc.wait()
-        self.proc.stdin.close()
+        try:
+            self.proc.stdin.close()
+        except BrokenPipeError:
+            pass
         self.proc.stdout.close()
 
     def start(self, rect, fps):
@@ -61,15 +62,28 @@ class Recording:
             raise OSError("Portal recording failed")
 
 
-def preview(path, mode, capture, *, silent=False):
+def preview(path, mode, capture, *, silent=False, prepared=None):
     video = mode.startswith("record_")
     if not use_cast():
+        if prepared is not None:
+            Recording(prepared, None).close()
         return capture(path, allow_portal=not video and not silent), None
-    args = [*HELPER, path]
+    args = [path]
     if video:
         args.append(get_secure_temp_file("rec_portal_", "webm"))
     try:
-        proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        if prepared is None:
+            proc = subprocess.Popen([*HELPER, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        else:
+            import json
+
+            proc = prepared
+            try:
+                proc.stdin.write(json.dumps([os.fspath(p) for p in args]) + "\n")
+                proc.stdin.flush()
+            except BrokenPipeError:
+                # Read the exit status below, including missing dependencies.
+                pass
     except OSError:
         return False, None
     stream = Recording(proc, args[-1])

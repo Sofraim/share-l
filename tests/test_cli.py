@@ -19,7 +19,8 @@ def capture(path, **kwargs):
     image.fill(QColor("blue"))
     return image.save(path,"PNG")
 backends.capture_screen_qt=capture
-main.setup_logging=lambda **kw:None
+from share_l import logging_setup
+logging_setup.setup_logging=lambda **kw:None
 action=sys.argv[1]
 sys.argv=["share-l","--region"]
 show=overlay.ShareLOverlay.showFullScreen
